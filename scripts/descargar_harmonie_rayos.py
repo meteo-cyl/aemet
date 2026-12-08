@@ -165,12 +165,12 @@ def main():
         "fuente": "© AEMET, HARMONIE-AROME (descargas eléctricas)",
         "generado": comun.iso(comun.ahora_utc()),
         "pasada": comun.iso(pasada), "inicio": int(pasada.timestamp()), "fichero": nombre,
-        "horas": len(horas), "h3": len(salida["h3"]), "con_rayos": con, "tramo_max": maximo,
+        "horas": len(horas), "h3": len(salida["h3"]["t"]), "con_rayos": con, "tramo_max": maximo,
         "unidad": "rayos/km²", "tramos": tramos, "colores": ["#%02x%02x%02x" % c for c in colores],
         "rejilla": rejilla,
     }
     comun.escribir_json(SALIDA / "indice.json", indice)
-    print(f"HARMONIE-AROME {comun.iso(pasada)}: {len(horas)} h y {len(salida['h3'])} periodos de 3 h; con rayos "
+    print(f"HARMONIE-AROME {comun.iso(pasada)}: {len(horas)} h y {len(salida['h3']['t'])} periodos de 3 h; con rayos "
           f"{con['h1']} h y {con['h3']} periodos (tramo máximo {maximo}); "
           f"{(SALIDA / 'rayos.bin').stat().st_size / 1e3:.0f} kB" + (f"; {ignorados} píxeles de color raro" if ignorados else ""))
 
