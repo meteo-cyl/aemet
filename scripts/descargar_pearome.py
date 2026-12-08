@@ -108,7 +108,7 @@ class Cliente:
                 elif e.code == 404:
                     return None
                 elif e.code == 429:
-                    ultimo = "429 (demasiadas peticiones)"
+                    ultimo = f"429 (demasiadas peticiones; Retry-After {e.headers.get('Retry-After')}): {e.read()[:300]!r}"
                     time.sleep(5 + 5 * intento)
                 elif e.code < 500:
                     raise RuntimeError(f"la API respondió {e.code}: {e.read()[:200]!r}") from None
