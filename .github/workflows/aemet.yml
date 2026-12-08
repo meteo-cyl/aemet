@@ -39,7 +39,11 @@ jobs:
             git --work-tree=. checkout origin/datos -- datos/rayos.json || true   # por si fallan los rayos
           fi
 
+      # Con AEMET_API_KEY, además lo de cada 10 minutos de AEMET OpenData; sin ella (o caducada: dura 3 meses),
+      # todo sigue como antes, horario.
       - name: Descargar AEMET
+        env:
+          AEMET_API_KEY: ${{ secrets.AEMET_API_KEY }}
         run: python3 scripts/descargar_aemet.py
 
       # Si fallan los rayos, las estaciones se suben igual (con los rayos de la vez anterior).
@@ -76,3 +80,12 @@ jobs:
         run: |
           python3 -c "import cryptography" 2>/dev/null || python3 -m pip install -q --user --break-system-packages --only-binary=:all: "cryptography>=42"
           python3 scripts/subir_aemet.py
+
+      # Después de subir (los datos horarios ya están en el visor): si la clave de OpenData no vale, fallar UNA vez
+      # al día (en el pase de las 9:00-9:09 hora peninsular), para que GitHub mande un correo y se renueve.
+      - name: Avisar si la clave de AEMET OpenData ha caducado
+        run: |
+          if [ -f /tmp/aemet_clave_mal.txt ] && [ "$(TZ=Europe/Madrid date +%H%M | cut -c1-3)" = "090" ]; then
+            echo "::error::La clave de AEMET OpenData (secreto AEMET_API_KEY) no vale: renuévala en https://opendata.aemet.es/centrodedescargas/altaUsuario y cámbiala en Settings → Secrets. Mientras, el visor sigue con los datos horarios. $(cat /tmp/aemet_clave_mal.txt)"
+            exit 1
+          fi

@@ -9,19 +9,37 @@ El fichero (.tar.gz) trae, para Península y Baleares (PB) y Canarias (CN):
   diarios/<variable>/   -> 8 capas diarias (tmax, tmin, pre-0024…)
 Los nombres de las estaciones salen de la propia página.
 
+Y, si hay clave (AEMET_API_KEY), lo de cada 10 minutos de AEMET OpenData (observacion/convencional/diezminutal/
+todas, que no sale en su documentación pero funciona; trae solo la última hora): la temperatura, humedad y
+viento actuales pasan a ser los de hace 10-20 minutos en vez de los de la última hora en punto, la lluvia de la
+última hora sale de sumar sus seis tramos y la máxima y la mínima de hoy cuentan también esos valores. La
+clave de AEMET caduca a los 3 meses: si no hay clave, no vale o AEMET no responde, se queda todo como antes
+(horario) y se deja aviso en CLAVE_MAL (el workflow lo convierte en un fallo una vez al día, para que llegue
+un correo).
+
 Uso:  python3 scripts/descargar_aemet.py
 """
 import io
 import json
+import os
 import re
+import urllib.error
+import urllib.request
 import tarfile
 from collections import defaultdict
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
 
 import comun
 
 PAGINA = "https://www.aemet.es/es/eltiempo/observacion/ultimosdatos"
 BASE = "https://www.aemet.es"
+
+DIEZ = "https://opendata.aemet.es/opendata/api/observacion/convencional/diezminutal/todas"
+CLAVE_MAL = Path("/tmp/aemet_clave_mal.txt")
+# Lo de cada 10 minutos: nuestro nombre -> (campo, su bandera de calidad, factor). El viento viene en m/s.
+CAMPOS10 = {"t": ("TA", "QTA", 1), "hr": ("HR", "QHR", 1), "vv": ("VV10m", "QVV10m", 3.6),
+            "racha": ("VMAX10m", "QVMAX10m", 3.6), "dv": ("DV10m", "QDV10m", 1), "p": ("PREC", "QPREC", 1)}
 
 # Rumbos de la descarga (de donde viene el viento) a grados. «c» = calma.
 RUMBOS = {"N": 0, "NE": 45, "E": 90, "SE": 135, "S": 180, "SW": 225, "W": 270, "NW": 315}
@@ -58,6 +76,57 @@ def leer_capas(tar_bytes):
     for lista in capas.values():
         lista.sort(key=lambda x: x[0])
     return capas
+
+
+def fecha10(f):
+    """«2026-12-08T21:10:00» (UTC, a veces con zona) -> datetime UTC."""
+    f = f.replace("Z", "")
+    m = re.match(r"(\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d)([+-]\d\d:?\d\d)?$", f)
+    if not m:
+        return None
+    d = datetime.strptime(m.group(1), "%Y-%m-%dT%H:%M:%S")
+    if m.group(2):
+        z = m.group(2).replace(":", "")
+        d -= timedelta(hours=int(z[:3]), minutes=int(z[0] + z[3:]))
+    return d.replace(tzinfo=timezone.utc)
+
+
+def diezminutal():
+    """{IDEMA: [(datetime UTC, {t, hr, vv, racha, dv, p}), …]} de la última hora, en orden; o {} si no se puede."""
+    clave = os.environ.get("AEMET_API_KEY", "").strip()
+    if not clave:
+        return {}
+    try:
+        meta = json.loads(comun.texto(comun.descargar(DIEZ, {"api_key": clave, "Accept": "application/json"})))
+        estado = meta.get("estado")
+        if estado in (401, 403) or "api key" in str(meta.get("descripcion", "")).lower():
+            CLAVE_MAL.write_text(f"AEMET OpenData: {meta.get('descripcion')} ({estado})")
+            print(f"AEMET cada 10 min: la clave no vale ({meta.get('descripcion')}): se queda lo horario")
+            return {}
+        if estado != 200 or not meta.get("datos"):
+            print(f"AEMET cada 10 min: no hay datos ahora ({estado} {meta.get('descripcion')}): se queda lo horario")
+            return {}
+        filas = json.loads(comun.texto(comun.descargar(meta["datos"], tiempo=90)))
+    except (RuntimeError, ValueError, urllib.error.URLError) as e:
+        print(f"AEMET cada 10 min: {e}: se queda lo horario")
+        return {}
+    por = {}
+    for fila in filas:
+        idema, cuando = fila.get("IDEMA"), fecha10(str(fila.get("Fecha") or ""))
+        if not idema or not cuando:
+            continue
+        v = {}
+        for nombre, (campo, bandera, factor) in CAMPOS10.items():
+            x = num(fila.get(campo))
+            q = fila.get(bandera)
+            if x is not None and not (isinstance(q, (int, float)) and q >= 3):   # 3 o más: dato dudoso o malo
+                v[nombre] = round(x * factor, 1)
+        if v:
+            por.setdefault(idema, []).append((cuando, v))
+    for lista in por.values():
+        lista.sort(key=lambda x: x[0])
+    print(f"AEMET cada 10 min: {sum(len(x) for x in por.values())} datos de {len(por)} estaciones")
+    return por
 
 
 def main():
@@ -100,6 +169,7 @@ def main():
                     if e:
                         e["dias"][fecha[:8]][variable] = num(p.get(variable))
 
+    diez = diezminutal()
     provincias = comun.Provincias()
     ahora = comun.ahora_utc()
     salida = []
@@ -130,7 +200,7 @@ def main():
             phoy = comun.redondear(sum(de_hoy))
         else:
             phoy = e["dias"].get(ahora.astimezone(comun.HORA_LOCAL).strftime("%Y%m%d"), {}).get("pre-0024")
-        salida.append({
+        fila = {
             "id": e["id"], "nombre": e["nombre"], "lat": e["lat"], "lon": e["lon"], "alt": None, "prov": prov,
             "hora": ultima,
             "t": act.get("temp"),
@@ -142,11 +212,40 @@ def main():
             "phoy": phoy,
             "vv": act.get("vien"), "dv": act.get("dv"), "racha": act.get("rach"),
             **comun.humedad(act.get("hume"), t=act.get("temp")),
-        })
+        }
+        mejorar_con_diez(fila, diez.get(e["id"]), ahora, medianoche)
+        salida.append(fila)
 
     n = comun.escribir_red("aemet", "AEMET", "AEMET", salida)
     comun.escribir_series("aemet", series)
     print(f"AEMET: {n} estaciones ({len(nombres)} nombres en la página)")
+
+
+def mejorar_con_diez(fila, lista, ahora, medianoche):
+    """Pone en la fila lo de cada 10 minutos, si es más nuevo que lo horario."""
+    if not lista:
+        return
+    ultimo = max((c for c, v in lista if v.get("t") is not None), default=None)
+    if not ultimo or ultimo <= comun.leer_iso(fila["hora"]) or (ahora - ultimo).total_seconds() > 90 * 60:
+        return
+    v = dict(lista)[ultimo]
+    fila["hora"] = comun.iso(ultimo)
+    fila["t"] = v["t"]
+    if v.get("vv") is not None:
+        fila["vv"], fila["dv"] = round(v["vv"]), v.get("dv")
+    hora = [x for c, x in lista if ultimo - c < timedelta(hours=1)]
+    rachas = [x["racha"] for x in hora if x.get("racha") is not None]
+    if rachas:
+        fila["racha"] = round(max(rachas))
+    lluvias = [x["p"] for x in hora if x.get("p") is not None]
+    if len(lluvias) == 6:
+        fila["p1h"] = comun.redondear(sum(lluvias))
+    if v.get("hr") is not None:
+        fila.update(comun.humedad(v["hr"], t=v["t"]))
+    de_hoy = [x["t"] for c, x in lista if c > medianoche and x.get("t") is not None]
+    if de_hoy:
+        fila["tmax"] = max([x for x in (fila["tmax"], *de_hoy) if x is not None])
+        fila["tmin"] = min([x for x in (fila["tmin"], *de_hoy) if x is not None])
 
 
 if __name__ == "__main__":
