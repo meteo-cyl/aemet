@@ -14,7 +14,8 @@ Qué se guarda: temperatura a 2 m, lluvia (toda la precipitación, mm en la hora
 del sitio que se mira:
 
   datos/pearome/indice.json       pasada, horas y cómo es la rejilla
-  datos/pearome/b_<fila>_<col>.json.gz   un bloque (JSON comprimido): por punto y variable, 25 listas de valores
+  datos/pearome/b_<fila>_<col>.bin   un bloque, JSON comprimido con gzip (.bin y no .gz, para que el hosting
+                                  no lo sirva como «ya comprimido»): por punto y variable, 25 listas de valores
                                   (enteros: décimas de °C, de mm y de cm; null si falta)
 
 Cada petición a la API es un miembro, una variable y una hora (no deja pedir un tramo de horas), así que son
@@ -243,7 +244,7 @@ def main():
         sys.exit("Ningún punto de la rejilla en los datos: ¿ha cambiado la rejilla de AROME?")
 
     SALIDA.mkdir(parents=True, exist_ok=True)
-    for viejo in SALIDA.glob("b_*.json.gz"):
+    for viejo in SALIDA.glob("b_*.bin"):
         viejo.unlink()
     bloques = 0
     for bf in range(0, filas, BLOQUE):
@@ -256,7 +257,7 @@ def main():
             if not puntos:
                 continue
             datos = {"pasada": comun.iso(inicio), "fila0": bf, "col0": bc, "puntos": puntos}
-            nombre = f"b_{bf // BLOQUE}_{bc // BLOQUE}.json.gz"
+            nombre = f"b_{bf // BLOQUE}_{bc // BLOQUE}.bin"
             (SALIDA / nombre).write_bytes(gzip.compress(json.dumps(datos, separators=(",", ":")).encode(), 9, mtime=0))
             bloques += 1
     indice = {
@@ -269,7 +270,7 @@ def main():
         "rejilla": {"lat0": LAT0, "lon0": LON0, "paso": PASO, "filas": filas, "cols": cols, "bloque": BLOQUE},
     }
     comun.escribir_json(SALIDA / "indice.json", indice)
-    tam = sum(f.stat().st_size for f in SALIDA.glob("b_*.json.gz"))
+    tam = sum(f.stat().st_size for f in SALIDA.glob("b_*.bin"))
     print(f"PE-AROME {comun.iso(inicio)}: {len(valores['t'])} puntos en {bloques} bloques ({tam / 1e6:.1f} MB)")
 
 
