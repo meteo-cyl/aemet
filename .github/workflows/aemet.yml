@@ -13,7 +13,9 @@ name: AEMET
 
 on:
   schedule:
-    - cron: "*/10 * * * *"
+    # A los minutos 3, 13, 23, 33, 43 y 53: fuera de las horas en punto, que es cuando GitHub va más
+    # cargado (y retrasa más las programadas), y con AEMET ya publicada la de cada diez minutos.
+    - cron: "3,13,23,33,43,53 * * * *"
   workflow_dispatch:
 
 concurrency:
