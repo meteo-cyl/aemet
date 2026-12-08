@@ -20,7 +20,8 @@ del sitio que se mira:
 
 Cada petición a la API es un miembro, una variable y una hora (no deja pedir un tramo de horas, y pedir un
 pueblo cuesta lo mismo que el recuadro entero). Cada hora serían unas 3.900 por pasada, y la clave se quedó sin
-cupo el 8/12; cada 6 h son unas 650 (25 miembros × 3 variables × 9 horas), a LIMITE por segundo.
+cupo el 8/12 (es por minuto); cada 6 h son unas 650 (25 miembros × 3 variables × 9 horas), a LIMITE por
+segundo: unos 15 minutos.
 
 Si la pasada más reciente ya está descargada (la de --anterior), no se hace nada.
 
@@ -50,8 +51,10 @@ MIEMBROS = 25
 LAT0, LAT1, LON0, LON1, PASO = 40.0, 43.3, -7.1, -1.7, 0.1
 BLOQUE = 5
 HORAS_MIN = 36        # una pasada con menos horas que esto se da por incompleta (aún saliendo)
-HILOS = 3
-LIMITE = 2            # peticiones por segundo como mucho (el cupo de la clave es corto: ver arriba)
+HILOS = 2
+LIMITE = 0.75         # peticiones por segundo como mucho: el cupo de la clave es POR MINUTO (el 8/12, a 2 por
+                      # segundo, la mitad dio «You have exceeded your quota… after <el minuto siguiente>»); unas 45
+                      # por minuto, y si aun así salta, se espera al minuto siguiente (ver pedir)
 PASO_H = 6            # cada cuántas horas (la lluvia y la nieve, acumuladas en esas horas: cobertura _PT6H)
 VARIABLES = {
     # clave: (cobertura, sufijo de la pasada, altura, convertir, primera hora)
@@ -111,8 +114,9 @@ class Cliente:
                 elif e.code == 429:
                     cuerpo = e.read()[:1500].decode("utf-8", "replace")
                     ultimo = f"429 (demasiadas peticiones): {cuerpo[cuerpo.find('You have'):][:400] if 'You have' in cuerpo else cuerpo[:400]}"
-                    if "900804" in cuerpo:   # cupo de la clave agotado: reintentar solo lo alarga
-                        raise RuntimeError(f"Météo-France: cupo de la clave agotado. {ultimo}") from None
+                    if "900804" in cuerpo:   # cupo del minuto agotado: se espera al minuto siguiente
+                        time.sleep(61 - time.time() % 60)
+                        continue
                     time.sleep(5 + 5 * intento)
                 elif e.code < 500:
                     raise RuntimeError(f"la API respondió {e.code}: {e.read()[:200]!r}") from None
@@ -207,8 +211,6 @@ def main():
             break
         except RuntimeError as e:
             print(f"GetCapabilities del miembro {m:03}: {e}", flush=True)
-            if "cupo de la clave agotado" in str(e):
-                sys.exit("Météo-France ha frenado la clave (cupo agotado): se reintenta en la próxima hora.")
     if capac is None:
         sys.exit("Météo-France no da la lista de pasadas del PE-AROME (GetCapabilities) de ningún miembro.")
     ids = set(re.findall(r"<(?:wcs:)?CoverageId>([^<]+)</", capac))

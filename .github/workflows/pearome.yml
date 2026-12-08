@@ -1,7 +1,7 @@
 # Ensemble de AROME (PE-AROME, Météo-France) para la pestaña «Ensembles» del visor: 25 miembros, unas 48 h, en
 # una rejilla de 0,1° sobre Castilla y León (scripts/descargar_pearome.py). Météo-France saca cuatro pasadas al
 # día (03, 09, 15 y 21 UTC), unas tres horas después. Esto mira cada hora si hay una pasada nueva y, si la hay,
-# la descarga (~6 min), la guarda en la rama «pearome» y la sube cifrada al visor. Si no hay nada nuevo, acaba
+# la descarga (~15 min), la guarda en la rama «pearome» y la sube cifrada al visor. Si no hay nada nuevo, acaba
 # en unos segundos.
 #
 # Sin programación de GitHub (no arrancaba): la lanza una vez por hora, desde y 20, la tarea programada (cron)
@@ -25,7 +25,7 @@ permissions:
 jobs:
   pearome:
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 35
     env:
       PYTHONUNBUFFERED: "1"
       PIP_DISABLE_PIP_VERSION_CHECK: "1"
