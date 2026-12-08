@@ -1,0 +1,67 @@
+# Cada 10 minutos: descarga las estaciones de AEMET, guarda las últimas 48 h en la rama «datos» de este
+# repositorio y sube los dos ficheros, cifrados con la contraseña del visor, a su carpeta del hosting.
+#
+# El repositorio es público para que GitHub Actions no cuente minutos. Aquí solo hay datos abiertos de
+# AEMET y el programa que los descarga; el visor, sus otras redes y las claves no están aquí. Las
+# contraseñas van como secretos (Settings → Secrets and variables → Actions), que no se ven aunque el
+# repositorio sea público: VISOR_PASSWORD, FTP_HOST, FTP_USER y FTP_PASSWORD.
+#
+# GitHub puede retrasar unos minutos las ejecuciones programadas. Si se desactivan (GitHub lo hace en los
+# repositorios públicos tras 60 días sin actividad), se vuelven a activar en Actions → «AEMET» → Enable.
+
+name: AEMET
+
+on:
+  schedule:
+    - cron: "*/10 * * * *"
+  workflow_dispatch:
+
+concurrency:
+  group: aemet
+  cancel-in-progress: false
+
+permissions:
+  contents: write
+
+jobs:
+  aemet:
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    env:
+      PYTHONUNBUFFERED: "1"
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Recuperar las últimas 48 h (rama datos)
+        run: |
+          if git ls-remote --exit-code --heads origin datos >/dev/null; then
+            git fetch --depth 1 origin datos
+            git --work-tree=. checkout origin/datos -- datos/series || true
+          fi
+
+      - name: Descargar AEMET
+        run: python3 scripts/descargar_aemet.py
+
+      - name: Guardar en la rama datos
+        run: |
+          mkdir -p /tmp/rama/datos && cp -r datos/redes datos/series /tmp/rama/datos/
+          cp README.md /tmp/rama/
+          cd /tmp/rama
+          git init -q -b datos
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add -A
+          git commit -q -m "AEMET $(date -u +%Y-%m-%dT%H:%MZ)"
+          git push -q --force "https://x-access-token:${{ github.token }}@github.com/${{ github.repository }}.git" datos
+
+      - name: Subir al visor (cifrado)
+        env:
+          VISOR_PASSWORD: ${{ secrets.VISOR_PASSWORD }}
+          FTP_HOST: ${{ secrets.FTP_HOST }}
+          FTP_USER: ${{ secrets.FTP_USER }}
+          FTP_PASSWORD: ${{ secrets.FTP_PASSWORD }}
+          FTP_DIR: ${{ vars.FTP_DIR }}
+          PIP_DISABLE_PIP_VERSION_CHECK: "1"
+        run: |
+          python3 -c "import cryptography" 2>/dev/null || python3 -m pip install -q --user --break-system-packages --only-binary=:all: "cryptography>=42"
+          python3 scripts/subir_aemet.py
