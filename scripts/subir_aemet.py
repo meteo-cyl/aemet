@@ -35,12 +35,21 @@ ITERACIONES = 310_000
 FICHEROS = ["datos/redes/aemet.json", "datos/series/aemet.json"]
 
 
-def clave_del_visor():
+def fallar(mensaje):
+    """Sale con el mensaje también como aviso de GitHub (se ve en el resumen de la ejecución)."""
+    print(f"::error::{mensaje}")
+    sys.exit(mensaje)
+
+
+def claves_del_visor():
+    """La clave de la contraseña tal cual y, si lleva espacios al principio o al final (al pegarla en el
+    secreto), también la de sin ellos: se usará la que abra el visor publicado."""
     contrasena = os.environ.get("VISOR_PASSWORD", "")
-    if len(contrasena) < 8:
-        sys.exit("Falta la contraseña del visor (VISOR_PASSWORD): no se sube nada.")
+    if len(contrasena.strip()) < 8:
+        fallar("Falta la contraseña del visor (VISOR_PASSWORD): no se sube nada.")
     sal = base64.b64decode((RAIZ / "config" / "cifrado_sal.txt").read_text().strip())
-    return hashlib.pbkdf2_hmac("sha256", contrasena.encode("utf-8"), sal, ITERACIONES, dklen=32)
+    return [hashlib.pbkdf2_hmac("sha256", c.encode("utf-8"), sal, ITERACIONES, dklen=32)
+            for c in dict.fromkeys([contrasena, contrasena.strip()])]
 
 
 def cifrar(clave, datos, nombre):
@@ -49,38 +58,45 @@ def cifrar(clave, datos, nombre):
     return iv + AESGCM(clave).encrypt(iv, datos, None)
 
 
-def misma_contrasena(ftp, clave):
-    """Descifra la «prueba» del cifrado.json publicado: si sale «visor-ok», la contraseña es la buena."""
+def clave_buena(ftp, claves):
+    """Descifra la «prueba» del cifrado.json publicado: devuelve la clave con la que sale «visor-ok».
+    Si no hay visor en la carpeta o ninguna sirve, para con un mensaje que dice cuál de las dos pasa."""
     buf = io.BytesIO()
     try:
         ftp.retrbinary("RETR cifrado.json", buf.write)
         prueba = base64.b64decode(json.loads(buf.getvalue())["prueba"])
-        return AESGCM(clave).decrypt(prueba[:12], prueba[12:], None) == b"visor-ok"
-    except (error_perm, KeyError, ValueError, InvalidTag):
-        return False
+    except (error_perm, KeyError, ValueError):
+        # Sin listar lo que hay: el registro de este repositorio es público.
+        fallar("La cuenta FTP no entra en la carpeta del visor (allí no está su cifrado.json): "
+               "revisa FTP_USER (la cuenta FTP del visor) o pon la variable FTP_DIR.")
+    for clave in claves:
+        try:
+            if AESGCM(clave).decrypt(prueba[:12], prueba[12:], None) == b"visor-ok":
+                return clave
+        except InvalidTag:
+            pass
+    fallar("La carpeta del visor está bien, pero VISOR_PASSWORD no es la contraseña del visor "
+           "(revisa mayúsculas, tildes y espacios): no se sube nada.")
 
 
 def main():
     faltan = [f for f in FICHEROS if not (RAIZ / f).exists()]
     if faltan:
-        sys.exit(f"Faltan {faltan}: ¿ha fallado la descarga?")
-    clave = clave_del_visor()
+        fallar(f"Faltan {faltan}: ¿ha fallado la descarga?")
+    claves = claves_del_visor()
 
     with tempfile.TemporaryDirectory() as tmp:
         sitio = Path(tmp)
-        for rel in FICHEROS:
-            destino = sitio / (rel + ".enc")
-            destino.parent.mkdir(parents=True, exist_ok=True)
-            destino.write_bytes(cifrar(clave, (RAIZ / rel).read_bytes(), rel))
-
         try:
             ftp, host, puerto = subir_ftp.conectar()
         except Exception as e:
-            sys.exit("FTP: " + subir_ftp.explicar(e, os.environ.get("FTP_HOST", ""), 21))
+            fallar("FTP: " + subir_ftp.explicar(e, os.environ.get("FTP_HOST", ""), 21))
         try:
-            if not misma_contrasena(ftp, clave):
-                sys.exit("VISOR_PASSWORD no es la contraseña del visor publicado (o no hay visor en esa "
-                         "carpeta): no se sube nada.")
+            clave = clave_buena(ftp, claves)
+            for rel in FICHEROS:
+                destino = sitio / (rel + ".enc")
+                destino.parent.mkdir(parents=True, exist_ok=True)
+                destino.write_bytes(cifrar(clave, (RAIZ / rel).read_bytes(), rel))
             for rel in FICHEROS:
                 for carpeta in ("datos", str(Path(rel).parent)):   # en el visor ya existen
                     try:
@@ -93,7 +109,7 @@ def main():
             ftp.close()
             raise
         except Exception as e:
-            sys.exit("FTP: " + subir_ftp.explicar(e, host, puerto))
+            fallar("FTP: " + subir_ftp.explicar(e, host, puerto))
     print(f"AEMET subida al visor: {', '.join(FICHEROS)}")
 
 
