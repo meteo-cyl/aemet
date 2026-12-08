@@ -108,7 +108,10 @@ class Cliente:
                 elif e.code == 404:
                     return None
                 elif e.code == 429:
-                    ultimo = f"429 (demasiadas peticiones; Retry-After {e.headers.get('Retry-After')}): {e.read()[:300]!r}"
+                    cuerpo = e.read()[:1500].decode("utf-8", "replace")
+                    ultimo = f"429 (demasiadas peticiones): {cuerpo[cuerpo.find('You have'):][:400] if 'You have' in cuerpo else cuerpo[:400]}"
+                    if "900804" in cuerpo:   # cupo de la clave agotado: reintentar solo lo alarga
+                        raise RuntimeError(f"Météo-France: cupo de la clave agotado. {ultimo}") from None
                     time.sleep(5 + 5 * intento)
                 elif e.code < 500:
                     raise RuntimeError(f"la API respondió {e.code}: {e.read()[:200]!r}") from None
@@ -201,6 +204,8 @@ def main():
             break
         except RuntimeError as e:
             print(f"GetCapabilities del miembro {m:03}: {e}", flush=True)
+            if "cupo de la clave agotado" in str(e):
+                sys.exit("Météo-France ha frenado la clave (cupo agotado): se reintenta en la próxima hora.")
     if capac is None:
         sys.exit("Météo-France no da la lista de pasadas del PE-AROME (GetCapabilities) de ningún miembro.")
     ids = set(re.findall(r"<(?:wcs:)?CoverageId>([^<]+)</", capac))
