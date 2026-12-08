@@ -1,0 +1,277 @@
+"""Descarga el ensemble de AROME (PE-AROME, Météo-France) para Castilla y León, para la pestaña «Ensembles»
+del visor: 25 miembros (el control y 24 perturbados), 2,5 km, unas 48 h, cuatro pasadas al día (03, 09, 15
+y 21 UTC).
+
+Fuente: API «Modèle AROME Prévision d'Ensemble» del portal de Météo-France (https://portail-api.meteofrance.fr),
+servicio WCS. Datos abiertos (Licence Ouverte Etalab 2.0): se cita «Météo-France» y la hora de la pasada.
+Hace falta una cuenta gratuita y su clave: el secreto METEOFRANCE_CLAVE es el «APPLICATION_ID» de OAuth2 (lo
+que va detrás de «Basic» en la orden curl de «Générer Token»); con él se pide un token que dura una hora.
+
+Qué se guarda: temperatura a 2 m, lluvia (toda la precipitación, mm en la hora) y nieve (cm en la hora, con
+7 cm por cada 10 mm de agua, como Open-Meteo), cada hora, para cada miembro, en una rejilla de 0,1° (unos
+10 km; se coge el punto de AROME que cae justo en cada nudo) que cubre Castilla y León. Como pesa (unos
+2.000 puntos × 25 miembros × 52 horas × 3 variables), va en bloques de 5 × 5 puntos y el visor solo baja el
+del sitio que se mira:
+
+  datos/pearome/indice.json       pasada, horas y cómo es la rejilla
+  datos/pearome/b_<fila>_<col>.json.gz   un bloque (JSON comprimido): por punto y variable, 25 listas de valores
+                                  (enteros: décimas de °C, de mm y de cm; null si falta)
+
+Cada petición a la API es un miembro, una variable y una hora (no deja pedir un tramo de horas), así que son
+unas 3.900 por pasada. Su límite es de 900 por minuto: aquí se piden a la vez por varios hilos, sin pasar
+de LIMITE por segundo (unos 6 minutos en total).
+
+Si la pasada más reciente ya está descargada (la de --anterior), no se hace nada.
+
+Uso:  METEOFRANCE_CLAVE=... python3 scripts/descargar_pearome.py [--anterior <indice.json de la vez anterior>]
+"""
+import gzip
+import json
+import os
+import re
+import sys
+import tempfile
+import threading
+import time
+import urllib.error
+import urllib.parse
+import urllib.request
+from concurrent.futures import ThreadPoolExecutor
+from datetime import datetime, timedelta, timezone
+
+import comun
+
+BASE = "https://public-api.meteofrance.fr/public/pearome/1.0/wcs/MF-NWP-HIGHRES-PEARO{m:03}-0025-FRANCE-WCS/"
+TOKEN = "https://portail-api.meteofrance.fr/token"
+SALIDA = comun.DATOS / "pearome"
+MIEMBROS = 25
+# Rejilla: nudos cada 0,1° de LAT0 a LAT1 y de LON0 a LON1 (Castilla y León con un poco de margen).
+LAT0, LAT1, LON0, LON1, PASO = 40.0, 43.3, -7.1, -1.7, 0.1
+BLOQUE = 5
+HORAS_MIN = 36        # una pasada con menos horas que esto se da por incompleta (aún saliendo)
+HILOS = 8
+LIMITE = 11           # peticiones por segundo como mucho (su límite es 15)
+VARIABLES = {
+    # clave: (cobertura, sufijo de la pasada, altura, convertir, primera hora)
+    "t": ("TEMPERATURE__SPECIFIC_HEIGHT_LEVEL_ABOVE_GROUND", "", "height(2)", lambda v: (v - 273.15) * 10, 0),
+    "p": ("TOTAL_PRECIPITATION__GROUND_OR_WATER_SURFACE", "_PT1H", None, lambda v: max(v, 0) * 10, 1),
+    "n": ("TOTAL_SNOW_PRECIPITATION__GROUND_OR_WATER_SURFACE", "_PT1H", None, lambda v: max(v, 0) * 0.7 * 10, 1),
+}
+
+
+class Cliente:
+    """Peticiones a la API con el token de OAuth2 (se renueva solo si caduca) y sin pasar de LIMITE por segundo."""
+
+    def __init__(self, clave):
+        self.clave = clave
+        self.token = None
+        self.cerrojo = threading.Lock()
+        self.turno = threading.Lock()
+        self.siguiente = 0.0
+
+    def renovar(self, viejo=None):
+        with self.cerrojo:
+            if self.token and self.token != viejo:
+                return   # otro hilo ya lo ha renovado
+            req = urllib.request.Request(TOKEN, data=b"grant_type=client_credentials", method="POST", headers={
+                "Authorization": "Basic " + self.clave, "User-Agent": comun.USER_AGENT,
+                "Content-Type": "application/x-www-form-urlencoded"})
+            try:
+                with urllib.request.urlopen(req, timeout=30) as r:
+                    self.token = json.loads(r.read())["access_token"]
+            except urllib.error.HTTPError as e:
+                sys.exit(f"Météo-France no da el token ({e.code}): ¿está bien el secreto METEOFRANCE_CLAVE?")
+
+    def esperar_turno(self):
+        with self.turno:
+            ahora = time.monotonic()
+            if ahora < self.siguiente:
+                time.sleep(self.siguiente - ahora)
+            self.siguiente = max(ahora, self.siguiente) + 1 / LIMITE
+
+    def pedir(self, url):
+        """Bytes de la respuesta, o None si no existe (404). Reintenta los fallos pasajeros."""
+        if not self.token:
+            self.renovar()
+        for intento in range(5):
+            self.esperar_turno()
+            token = self.token
+            req = urllib.request.Request(url, headers={"Authorization": "Bearer " + token, "User-Agent": comun.USER_AGENT})
+            try:
+                with urllib.request.urlopen(req, timeout=60) as r:
+                    return r.read()
+            except urllib.error.HTTPError as e:
+                if e.code == 401:
+                    self.renovar(token)
+                elif e.code == 404:
+                    return None
+                elif e.code == 429:
+                    time.sleep(5 + 5 * intento)
+                elif e.code < 500:
+                    raise RuntimeError(f"la API respondió {e.code}: {e.read()[:200]!r}") from None
+                else:
+                    time.sleep(2 + 3 * intento)
+            except (urllib.error.URLError, TimeoutError, ConnectionError):
+                time.sleep(2 + 3 * intento)
+        raise RuntimeError(f"la API no responde: {url.split('?')[0]}")
+
+
+def wcs(m, operacion, **campos):
+    q = [("service", "WCS"), ("version", "2.0.1")]
+    for k, v in campos.items():
+        for x in (v if isinstance(v, list) else [v]):
+            q.append((k, x))
+    return BASE.format(m=m) + operacion + "?" + urllib.parse.urlencode(q)
+
+
+def pasada_completa(cli, ids):
+    """La pasada más reciente que ya tiene todas las variables y al menos HORAS_MIN horas.
+    Devuelve (pasada «2026-12-08T15.00.00Z», {variable: [segundos desde la pasada]})."""
+    pasadas = sorted({m.group(1) for i in ids for m in [re.search(r"___(\d{4}-\d\d-\d\dT\d\d\.\d\d\.\d\dZ)", i)] if m},
+                     reverse=True)
+    for pasada in pasadas[:3]:
+        tiempos = {}
+        for clave, (cob, sufijo, *_resto) in VARIABLES.items():
+            cid = f"{cob}___{pasada}{sufijo}"
+            if cid not in ids:
+                break
+            t = cli.pedir(wcs(0, "DescribeCoverage", coverageid=cid))
+            texto = (t or b"").decode("utf-8", "replace")
+            ejes = re.findall(r"<gmlrgrid:GeneralGridAxis>.*?</gmlrgrid:GeneralGridAxis>", texto, re.S)
+            for eje in ejes:
+                if re.search(r"gridAxesSpanned>time<", eje):
+                    coef = re.search(r"coefficients>([^<]*)<", eje)
+                    tiempos[clave] = [int(float(x)) for x in coef.group(1).split()] if coef else []
+            if not tiempos.get(clave):
+                break
+        else:
+            horas = min(max(s) for s in tiempos.values()) // 3600
+            print(f"Pasada {pasada}: {horas} h ({', '.join(f'{k} {len(v)}' for k, v in tiempos.items())})")
+            if horas >= HORAS_MIN:
+                return pasada, tiempos
+            print("  incompleta todavía: se mira la anterior")
+    return None, None
+
+
+def leer_grib(datos):
+    """{(fila, col) de la rejilla: valor} con los puntos de AROME que caen en los nudos de 0,1°."""
+    import eccodes
+    with tempfile.NamedTemporaryFile(suffix=".grib") as f:
+        f.write(datos)
+        f.flush()
+        with open(f.name, "rb") as g:
+            msg = eccodes.codes_grib_new_from_file(g)
+            if msg is None:
+                raise ValueError("GRIB vacío")
+            try:
+                lats = eccodes.codes_get_array(msg, "latitudes")
+                lons = eccodes.codes_get_array(msg, "longitudes")
+                vals = eccodes.codes_get_values(msg)
+                falta = eccodes.codes_get(msg, "missingValue") if eccodes.codes_is_defined(msg, "missingValue") else 9999
+            finally:
+                eccodes.codes_release(msg)
+    import numpy as np
+    lons = np.where(lons > 180, lons - 360, lons)
+    fi, co = (lats - LAT0) / PASO, (lons - LON0) / PASO
+    nudo = (np.abs(fi - np.round(fi)) < 0.01) & (np.abs(co - np.round(co)) < 0.01) & (vals != falta)
+    return {(int(a), int(b)): float(v) for a, b, v in zip(np.round(fi[nudo]), np.round(co[nudo]), vals[nudo])}
+
+
+def main():
+    clave = os.environ.get("METEOFRANCE_CLAVE", "").strip()
+    if not clave:
+        sys.exit("Falta el secreto METEOFRANCE_CLAVE (el APPLICATION_ID del portal de Météo-France).")
+    anterior = None
+    if "--anterior" in sys.argv:
+        anterior = comun.leer_json(sys.argv[sys.argv.index("--anterior") + 1], {}).get("pasada")
+    cli = Cliente(clave)
+    capac = cli.pedir(wcs(0, "GetCapabilities", language="eng")).decode("utf-8", "replace")
+    ids = set(re.findall(r"<(?:wcs:)?CoverageId>([^<]+)</", capac))
+    pasada, tiempos = pasada_completa(cli, ids)
+    if not pasada:
+        sys.exit("No hay ninguna pasada completa del PE-AROME.")
+    inicio = datetime.strptime(pasada, "%Y-%m-%dT%H.%M.%SZ").replace(tzinfo=timezone.utc)
+    if anterior == comun.iso(inicio):
+        print(f"La pasada {comun.iso(inicio)} ya estaba descargada: nada que hacer.")
+        return
+    horas = min(max(s) for s in tiempos.values()) // 3600
+    filas, cols = round((LAT1 - LAT0) / PASO) + 1, round((LON1 - LON0) / PASO) + 1
+    zona = [f"lat({LAT0 - 0.01:.2f},{LAT1 + 0.01:.2f})", f"long({LON0 - 0.01:.2f},{LON1 + 0.01:.2f})"]
+
+    # valores[variable][(fila, col)][miembro][hora] (enteros, ya convertidos)
+    valores = {k: {} for k in VARIABLES}
+    tareas = []
+    for k, (cob, sufijo, altura, _conv, primera) in VARIABLES.items():
+        segundos = set(tiempos[k])
+        for h in range(primera, horas + 1):
+            if h * 3600 in segundos:
+                tareas += [(k, m, h) for m in range(MIEMBROS)]
+    fallos = []
+    cerrojo = threading.Lock()
+
+    def una(tarea):
+        k, m, h = tarea
+        cob, sufijo, altura, conv, _ = VARIABLES[k]
+        subsets = ([altura] if altura else []) + [f"time({h * 3600})"] + zona
+        try:
+            datos = cli.pedir(wcs(m, "GetCoverage", coverageid=f"{cob}___{pasada}{sufijo}",
+                                  format="application/wmo-grib", subset=subsets))
+            if datos is None:
+                raise RuntimeError("no existe (404)")
+            puntos = leer_grib(datos)
+        except Exception as e:   # noqa: BLE001 — se cuentan y, si son muchos, no se publica
+            with cerrojo:
+                fallos.append(f"{k} m{m:02} +{h} h: {e}")
+            return
+        with cerrojo:
+            for p, v in puntos.items():
+                serie = valores[k].setdefault(p, [[None] * (horas + 1) for _ in range(MIEMBROS)])
+                serie[m][h] = round(conv(v))
+
+    t0 = time.time()
+    print(f"{len(tareas)} peticiones ({MIEMBROS} miembros, {horas} h, {len(VARIABLES)} variables)…")
+    with ThreadPoolExecutor(HILOS) as hilos:
+        for i, _ in enumerate(hilos.map(una, tareas), 1):
+            if i % 500 == 0:
+                print(f"  {i}/{len(tareas)} en {time.time() - t0:.0f} s ({len(fallos)} fallos)")
+    print(f"Hecho en {time.time() - t0:.0f} s: {len(fallos)} fallos")
+    for f in fallos[:10]:
+        print("  ", f)
+    if len(fallos) > 0.05 * len(tareas):
+        sys.exit("Demasiados fallos: no se guarda esta pasada (en el visor sigue la anterior).")
+    if not valores["t"]:
+        sys.exit("Ningún punto de la rejilla en los datos: ¿ha cambiado la rejilla de AROME?")
+
+    SALIDA.mkdir(parents=True, exist_ok=True)
+    for viejo in SALIDA.glob("b_*.json.gz"):
+        viejo.unlink()
+    bloques = 0
+    for bf in range(0, filas, BLOQUE):
+        for bc in range(0, cols, BLOQUE):
+            puntos = {}
+            for fi in range(bf, min(bf + BLOQUE, filas)):
+                for co in range(bc, min(bc + BLOQUE, cols)):
+                    if (fi, co) in valores["t"]:
+                        puntos[f"{fi - bf}_{co - bc}"] = {k: valores[k].get((fi, co)) for k in VARIABLES}
+            if not puntos:
+                continue
+            datos = {"pasada": comun.iso(inicio), "fila0": bf, "col0": bc, "puntos": puntos}
+            nombre = f"b_{bf // BLOQUE}_{bc // BLOQUE}.json.gz"
+            (SALIDA / nombre).write_bytes(gzip.compress(json.dumps(datos, separators=(",", ":")).encode(), 9, mtime=0))
+            bloques += 1
+    indice = {
+        "fuente": "Météo-France, PE-AROME (Licence Ouverte Etalab 2.0)",
+        "generado": comun.iso(comun.ahora_utc()),
+        "pasada": comun.iso(inicio),
+        "inicio": int(inicio.timestamp()), "horas": horas, "miembros": MIEMBROS,
+        "variables": {"t": "temperatura a 2 m (décimas de °C)", "p": "precipitación en la hora (décimas de mm)",
+                      "n": "nieve en la hora (décimas de cm)"},
+        "rejilla": {"lat0": LAT0, "lon0": LON0, "paso": PASO, "filas": filas, "cols": cols, "bloque": BLOQUE},
+    }
+    comun.escribir_json(SALIDA / "indice.json", indice)
+    tam = sum(f.stat().st_size for f in SALIDA.glob("b_*.json.gz"))
+    print(f"PE-AROME {comun.iso(inicio)}: {len(valores['t'])} puntos en {bloques} bloques ({tam / 1e6:.1f} MB)")
+
+
+if __name__ == "__main__":
+    main()

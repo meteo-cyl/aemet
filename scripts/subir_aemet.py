@@ -4,6 +4,9 @@
   datos/series/aemet.json  -> datos/series/aemet.json.enc
   datos/rayos.json         -> datos/rayos.json.enc          (si está: los rayos pueden fallar)
 
+Con una carpeta como argumento sube en cambio todos los ficheros de esa carpeta (el ensemble de AROME:
+python3 scripts/subir_aemet.py datos/pearome), con su indice.json el último.
+
 Se cifran igual que en el visor (AES-256-GCM, clave de la contraseña con PBKDF2-SHA256 y la sal de
 config/cifrado_sal.txt, vector inicial derivado del contenido), así que el visor los lee como siempre.
 
@@ -13,7 +16,7 @@ visor: si no lo es, no sube (para no dejar en el visor ficheros que no se pueden
 Variables de entorno (en GitHub, secretos): VISOR_PASSWORD, FTP_HOST, FTP_USER, FTP_PASSWORD; FTP_DIR
 si la cuenta FTP no entra directamente en la carpeta del visor.
 
-Uso:  python3 scripts/subir_aemet.py
+Uso:  python3 scripts/subir_aemet.py [carpeta]
 """
 import base64
 import hashlib
@@ -82,11 +85,18 @@ def clave_buena(ftp, claves):
 
 
 def main():
-    faltan = [f for f in FICHEROS if not (RAIZ / f).exists()]
-    if faltan:
-        fallar(f"Faltan {faltan}: ¿ha fallado la descarga?")
+    if len(sys.argv) > 1:
+        carpeta = RAIZ / sys.argv[1]
+        subir = sorted(str(f.relative_to(RAIZ)) for f in carpeta.iterdir() if f.is_file() and f.name != "indice.json")
+        if not subir or not (carpeta / "indice.json").exists():
+            fallar(f"No hay nada que subir en {sys.argv[1]}: ¿ha fallado la descarga?")
+        subir.append(str((carpeta / "indice.json").relative_to(RAIZ)))   # el índice, cuando ya está lo demás
+    else:
+        faltan = [f for f in FICHEROS if not (RAIZ / f).exists()]
+        if faltan:
+            fallar(f"Faltan {faltan}: ¿ha fallado la descarga?")
+        subir = FICHEROS + [f for f in OPCIONALES if (RAIZ / f).exists()]
     claves = claves_del_visor()
-    subir = FICHEROS + [f for f in OPCIONALES if (RAIZ / f).exists()]
 
     with tempfile.TemporaryDirectory() as tmp:
         sitio = Path(tmp)
@@ -100,12 +110,12 @@ def main():
                 destino = sitio / (rel + ".enc")
                 destino.parent.mkdir(parents=True, exist_ok=True)
                 destino.write_bytes(cifrar(clave, (RAIZ / rel).read_bytes(), rel))
+            for carpeta in sorted({"datos"} | {str(Path(rel).parent) for rel in subir}):   # casi siempre ya existen
+                try:
+                    ftp.mkd(carpeta)
+                except error_perm:
+                    pass
             for rel in subir:
-                for carpeta in ("datos", str(Path(rel).parent)):   # en el visor ya existen
-                    try:
-                        ftp.mkd(carpeta)
-                    except error_perm:
-                        pass
                 subir_ftp.subir_uno(ftp, sitio, rel + ".enc")
             ftp.quit()
         except SystemExit:
@@ -113,7 +123,7 @@ def main():
             raise
         except Exception as e:
             fallar("FTP: " + subir_ftp.explicar(e, host, puerto))
-    print(f"Subido al visor: {', '.join(subir)}")
+    print(f"Subido al visor: {', '.join(subir) if len(subir) < 6 else f'{len(subir)} ficheros de {sys.argv[1]}'}")
 
 
 if __name__ == "__main__":

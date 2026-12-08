@@ -1,0 +1,78 @@
+# Ensemble de AROME (PE-AROME, Météo-France) para la pestaña «Ensembles» del visor: 25 miembros, unas 48 h, en
+# una rejilla de 0,1° sobre Castilla y León (scripts/descargar_pearome.py). Météo-France saca cuatro pasadas al
+# día (03, 09, 15 y 21 UTC), unas tres horas después. Esto mira cada hora si hay una pasada nueva y, si la hay,
+# la descarga (~6 min), la guarda en la rama «pearome» y la sube cifrada al visor. Si no hay nada nuevo, acaba
+# en unos segundos.
+#
+# Aquí sí se usa la programación de GitHub: si se retrasa o se salta alguna hora, no pasa nada (la pasada se
+# coge a la siguiente). Es un repositorio público: no gasta minutos.
+# Secretos: METEOFRANCE_CLAVE (el APPLICATION_ID del portal de Météo-France) y los de la subida al visor
+# (VISOR_PASSWORD, FTP_HOST, FTP_USER, FTP_PASSWORD), los mismos que usa la de AEMET.
+
+name: PE-AROME
+
+on:
+  schedule:
+    - cron: "20 * * * *"
+  workflow_dispatch:
+
+concurrency:
+  group: pearome
+  cancel-in-progress: false
+
+permissions:
+  contents: write
+
+jobs:
+  pearome:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      PYTHONUNBUFFERED: "1"
+      PIP_DISABLE_PIP_VERSION_CHECK: "1"
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Qué pasada se subió la última vez (rama pearome)
+        run: |
+          if git ls-remote --exit-code --heads origin pearome >/dev/null; then
+            git fetch -q --depth 1 origin pearome
+            git show origin/pearome:datos/pearome/indice.json > /tmp/anterior.json || echo '{}' > /tmp/anterior.json
+          else
+            echo '{}' > /tmp/anterior.json
+          fi
+          cat /tmp/anterior.json | head -c 300; echo
+
+      - name: Instalar eccodes (para leer los GRIB)
+        run: |
+          python3 -m pip install -q --user --break-system-packages --only-binary=:all: eccodes
+
+      - name: Descargar PE-AROME
+        env:
+          METEOFRANCE_CLAVE: ${{ secrets.METEOFRANCE_CLAVE }}
+        run: python3 scripts/descargar_pearome.py --anterior /tmp/anterior.json
+
+      # Solo si ha bajado una pasada nueva (si no, no hay datos/pearome).
+      - name: Guardar en la rama pearome
+        if: hashFiles('datos/pearome/indice.json') != ''
+        run: |
+          mkdir -p /tmp/rama/datos && cp -r datos/pearome /tmp/rama/datos/
+          cd /tmp/rama
+          git init -q -b pearome
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add -A
+          git commit -q -m "PE-AROME $(python3 -c "import json;print(json.load(open('datos/pearome/indice.json'))['pasada'])")"
+          git push -q --force "https://x-access-token:${{ github.token }}@github.com/${{ github.repository }}.git" pearome
+
+      - name: Subir al visor (cifrado)
+        if: hashFiles('datos/pearome/indice.json') != ''
+        env:
+          VISOR_PASSWORD: ${{ secrets.VISOR_PASSWORD }}
+          FTP_HOST: ${{ secrets.FTP_HOST }}
+          FTP_USER: ${{ secrets.FTP_USER }}
+          FTP_PASSWORD: ${{ secrets.FTP_PASSWORD }}
+          FTP_DIR: ${{ vars.FTP_DIR }}
+        run: |
+          python3 -c "import cryptography" 2>/dev/null || python3 -m pip install -q --user --break-system-packages --only-binary=:all: "cryptography>=42"
+          python3 scripts/subir_aemet.py datos/pearome
