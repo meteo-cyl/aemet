@@ -1,7 +1,8 @@
-"""Cifra los dos ficheros de AEMET y los sube por FTP a la carpeta del visor, sin tocar nada más.
+"""Cifra los ficheros de AEMET y los sube por FTP a la carpeta del visor, sin tocar nada más.
 
   datos/redes/aemet.json   -> datos/redes/aemet.json.enc
   datos/series/aemet.json  -> datos/series/aemet.json.enc
+  datos/rayos.json         -> datos/rayos.json.enc          (si está: los rayos pueden fallar)
 
 Se cifran igual que en el visor (AES-256-GCM, clave de la contraseña con PBKDF2-SHA256 y la sal de
 config/cifrado_sal.txt, vector inicial derivado del contenido), así que el visor los lee como siempre.
@@ -33,6 +34,7 @@ import subir_ftp
 RAIZ = Path(__file__).resolve().parent.parent
 ITERACIONES = 310_000
 FICHEROS = ["datos/redes/aemet.json", "datos/series/aemet.json"]
+OPCIONALES = ["datos/rayos.json"]
 
 
 def fallar(mensaje):
@@ -84,6 +86,7 @@ def main():
     if faltan:
         fallar(f"Faltan {faltan}: ¿ha fallado la descarga?")
     claves = claves_del_visor()
+    subir = FICHEROS + [f for f in OPCIONALES if (RAIZ / f).exists()]
 
     with tempfile.TemporaryDirectory() as tmp:
         sitio = Path(tmp)
@@ -93,11 +96,11 @@ def main():
             fallar("FTP: " + subir_ftp.explicar(e, os.environ.get("FTP_HOST", ""), 21))
         try:
             clave = clave_buena(ftp, claves)
-            for rel in FICHEROS:
+            for rel in subir:
                 destino = sitio / (rel + ".enc")
                 destino.parent.mkdir(parents=True, exist_ok=True)
                 destino.write_bytes(cifrar(clave, (RAIZ / rel).read_bytes(), rel))
-            for rel in FICHEROS:
+            for rel in subir:
                 for carpeta in ("datos", str(Path(rel).parent)):   # en el visor ya existen
                     try:
                         ftp.mkd(carpeta)
@@ -110,7 +113,7 @@ def main():
             raise
         except Exception as e:
             fallar("FTP: " + subir_ftp.explicar(e, host, puerto))
-    print(f"AEMET subida al visor: {', '.join(FICHEROS)}")
+    print(f"Subido al visor: {', '.join(subir)}")
 
 
 if __name__ == "__main__":

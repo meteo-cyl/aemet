@@ -1,5 +1,6 @@
-# Cada 10 minutos: descarga las estaciones de AEMET, guarda las últimas 48 h en la rama «datos» de este
-# repositorio y sube los dos ficheros, cifrados con la contraseña del visor, a su carpeta del hosting.
+# Cada 10 minutos: descarga las estaciones de AEMET y sus rayos de las últimas 24 h, guarda las últimas 48 h
+# en la rama «datos» de este repositorio y sube los ficheros, cifrados con la contraseña del visor, a su
+# carpeta del hosting. AEMET publica los rayos en una imagen por hora: aquí salen en cuanto la publica.
 #
 # El repositorio es público para que GitHub Actions no cuente minutos. Aquí solo hay datos abiertos de
 # AEMET y el programa que los descarga; el visor, sus otras redes y las claves no están aquí. Las
@@ -35,14 +36,26 @@ jobs:
           if git ls-remote --exit-code --heads origin datos >/dev/null; then
             git fetch --depth 1 origin datos
             git --work-tree=. checkout origin/datos -- datos/series || true
+            git --work-tree=. checkout origin/datos -- datos/rayos.json || true   # por si fallan los rayos
           fi
 
       - name: Descargar AEMET
         run: python3 scripts/descargar_aemet.py
 
+      # Si fallan los rayos, las estaciones se suben igual (con los rayos de la vez anterior).
+      - name: Descargar rayos (AEMET)
+        continue-on-error: true
+        timeout-minutes: 3
+        env:
+          PIP_DISABLE_PIP_VERSION_CHECK: "1"
+        run: |
+          python3 -c "import PIL" 2>/dev/null || python3 -m pip install -q --user --break-system-packages --only-binary=:all: "Pillow>=10"
+          python3 scripts/descargar_rayos.py
+
       - name: Guardar en la rama datos
         run: |
           mkdir -p /tmp/rama/datos && cp -r datos/redes datos/series /tmp/rama/datos/
+          cp datos/rayos.json /tmp/rama/datos/ 2>/dev/null || true
           cp README.md /tmp/rama/
           cd /tmp/rama
           git init -q -b datos

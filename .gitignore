@@ -2,3 +2,4 @@ __pycache__/
 .claves
 datos/redes/
 datos/series/
+datos/rayos.json
