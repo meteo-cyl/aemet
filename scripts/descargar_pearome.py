@@ -7,8 +7,8 @@ servicio WCS. Datos abiertos (Licence Ouverte Etalab 2.0): se cita «Météo-Fra
 Hace falta una cuenta gratuita y su clave: el secreto METEOFRANCE_CLAVE es el «APPLICATION_ID» de OAuth2 (lo
 que va detrás de «Basic» en la orden curl de «Générer Token»); con él se pide un token que dura una hora.
 
-Qué se guarda: temperatura a 2 m, lluvia (toda la precipitación, mm en la hora) y nieve (cm en la hora, con
-7 cm por cada 10 mm de agua, como Open-Meteo), cada hora, para cada miembro, en una rejilla de 0,1° (unos
+Qué se guarda: temperatura a 2 m, lluvia (toda la precipitación, mm en las 6 h anteriores) y nieve (cm en las 6 h
+anteriores, con 7 cm por cada 10 mm de agua, como Open-Meteo), CADA 6 HORAS (0, 6, 12… 48 h), para cada miembro, en una rejilla de 0,1° (unos
 10 km; se coge el punto de AROME que cae justo en cada nudo) que cubre Castilla y León. Como pesa (unos
 2.000 puntos × 25 miembros × 52 horas × 3 variables), va en bloques de 5 × 5 puntos y el visor solo baja el
 del sitio que se mira:
@@ -18,9 +18,9 @@ del sitio que se mira:
                                   no lo sirva como «ya comprimido»): por punto y variable, 25 listas de valores
                                   (enteros: décimas de °C, de mm y de cm; null si falta)
 
-Cada petición a la API es un miembro, una variable y una hora (no deja pedir un tramo de horas), así que son
-unas 3.900 por pasada. Su límite es de 900 por minuto: aquí se piden a la vez por varios hilos, sin pasar
-de LIMITE por segundo (unos 6 minutos en total).
+Cada petición a la API es un miembro, una variable y una hora (no deja pedir un tramo de horas, y pedir un
+pueblo cuesta lo mismo que el recuadro entero). Cada hora serían unas 3.900 por pasada, y la clave se quedó sin
+cupo el 8/12; cada 6 h son unas 650 (25 miembros × 3 variables × 9 horas), a LIMITE por segundo.
 
 Si la pasada más reciente ya está descargada (la de --anterior), no se hace nada.
 
@@ -50,13 +50,14 @@ MIEMBROS = 25
 LAT0, LAT1, LON0, LON1, PASO = 40.0, 43.3, -7.1, -1.7, 0.1
 BLOQUE = 5
 HORAS_MIN = 36        # una pasada con menos horas que esto se da por incompleta (aún saliendo)
-HILOS = 8
-LIMITE = 11           # peticiones por segundo como mucho (su límite es 15)
+HILOS = 3
+LIMITE = 2            # peticiones por segundo como mucho (el cupo de la clave es corto: ver arriba)
+PASO_H = 6            # cada cuántas horas (la lluvia y la nieve, acumuladas en esas horas: cobertura _PT6H)
 VARIABLES = {
     # clave: (cobertura, sufijo de la pasada, altura, convertir, primera hora)
     "t": ("TEMPERATURE__SPECIFIC_HEIGHT_LEVEL_ABOVE_GROUND", "", "height(2)", lambda v: (v - 273.15) * 10, 0),
-    "p": ("TOTAL_PRECIPITATION__GROUND_OR_WATER_SURFACE", "_PT1H", None, lambda v: max(v, 0) * 10, 1),
-    "n": ("TOTAL_SNOW_PRECIPITATION__GROUND_OR_WATER_SURFACE", "_PT1H", None, lambda v: max(v, 0) * 0.7 * 10, 1),
+    "p": ("TOTAL_PRECIPITATION__GROUND_OR_WATER_SURFACE", f"_PT{PASO_H}H", None, lambda v: max(v, 0) * 10, PASO_H),
+    "n": ("TOTAL_SNOW_PRECIPITATION__GROUND_OR_WATER_SURFACE", f"_PT{PASO_H}H", None, lambda v: max(v, 0) * 0.7 * 10, PASO_H),
 }
 
 
@@ -144,6 +145,8 @@ def pasada_completa(cli, ids):
         for clave, (cob, sufijo, *_resto) in VARIABLES.items():
             cid = f"{cob}___{pasada}{sufijo}"
             if cid not in ids:
+                hay = sorted({i.split(pasada)[1] for i in ids if i.startswith(f"{cob}___{pasada}")})
+                print(f"Pasada {pasada}: no está {cob}{sufijo}; hay {hay or 'nada'}")
                 break
             t = cli.pedir(wcs(0, "DescribeCoverage", coverageid=cid))
             texto = (t or b"").decode("utf-8", "replace")
@@ -225,7 +228,7 @@ def main():
     tareas = []
     for k, (cob, sufijo, altura, _conv, primera) in VARIABLES.items():
         segundos = set(tiempos[k])
-        for h in range(primera, horas + 1):
+        for h in range(primera, horas + 1, PASO_H):
             if h * 3600 in segundos:
                 tareas += [(k, m, h) for m in range(MIEMBROS)]
     fallos = []
@@ -285,9 +288,10 @@ def main():
         "fuente": "Météo-France, PE-AROME (Licence Ouverte Etalab 2.0)",
         "generado": comun.iso(comun.ahora_utc()),
         "pasada": comun.iso(inicio),
-        "inicio": int(inicio.timestamp()), "horas": horas, "miembros": MIEMBROS,
-        "variables": {"t": "temperatura a 2 m (décimas de °C)", "p": "precipitación en la hora (décimas de mm)",
-                      "n": "nieve en la hora (décimas de cm)"},
+        "inicio": int(inicio.timestamp()), "horas": horas, "miembros": MIEMBROS, "paso_h": PASO_H,
+        "variables": {"t": "temperatura a 2 m (décimas de °C)",
+                      "p": f"precipitación en las {PASO_H} h anteriores (décimas de mm)",
+                      "n": f"nieve en las {PASO_H} h anteriores (décimas de cm)"},
         "rejilla": {"lat0": LAT0, "lon0": LON0, "paso": PASO, "filas": filas, "cols": cols, "bloque": BLOQUE},
     }
     comun.escribir_json(SALIDA / "indice.json", indice)
