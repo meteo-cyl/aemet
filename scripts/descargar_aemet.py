@@ -82,7 +82,8 @@ def main():
         return est[idema], p
 
     for ambito in ("PB", "CN"):
-        for variable, campo in (("temp", "TA"), ("prec", "PREC"), ("vien", "VV10m"), ("rach", "VMAX10m")):
+        for variable, campo in (("temp", "TA"), ("prec", "PREC"), ("vien", "VV10m"), ("rach", "VMAX10m"),
+                                ("hume", "HR")):
             for _, features in capas.get(("HH", variable, ambito), []):
                 for f in features:
                     e, p = ficha(f)
@@ -140,6 +141,7 @@ def main():
             "p7d_h": len(semana) * 24 if len(semana) < 7 else None,
             "phoy": phoy,
             "vv": act.get("vien"), "dv": act.get("dv"), "racha": act.get("rach"),
+            **comun.humedad(act.get("hume"), t=act.get("temp")),
         })
 
     n = comun.escribir_red("aemet", "AEMET", "AEMET", salida)

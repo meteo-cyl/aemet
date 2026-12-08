@@ -15,6 +15,7 @@ Las horas van siempre en UTC (ISO 8601 con Z). Temperaturas en °C, lluvia en mm
 viento en km/h, dirección en grados (de donde viene el viento).
 """
 import json
+import math
 import os
 import urllib.error
 import urllib.request
@@ -32,6 +33,7 @@ CAMPOS = [
     "p1h", "p24h", "p7d", "p7d_h",  # p7d_h = horas con dato en los últimos 7 días
     "phoy",                         # lluvia de hoy: desde las 00:00 hora peninsular
     "vv", "dv", "racha",
+    "hr", "td",                     # humedad relativa (%) y punto de rocío (°C); al final: la web lee por nombre
 ]
 
 USER_AGENT = "visor-meteo-cyl (proyecto personal sin animo de lucro)"
@@ -134,6 +136,29 @@ def leer_iso(s):
 
 def redondear(v, dec=1):
     return None if v is None else round(v, dec)
+
+
+def punto_rocio(t, hr):
+    """Punto de rocío (°C) con la fórmula de Magnus (coeficientes de la OMM: 17,62 y 243,12 °C)."""
+    if t is None or hr is None or not 0 < hr <= 100:
+        return None
+    a, b = 17.62, 243.12
+    g = math.log(hr / 100) + a * t / (b + t)
+    return round(b * g / (a - g), 1)
+
+
+def humedad(hr, td=None, t=None):
+    """hr y td para el mapa: la humedad, si es creíble; el rocío, el de la estación o calculado.
+
+    Menos de un 3 % es un sensor roto (algunas de carreteras dan siempre un 1 %): entonces tampoco vale
+    el rocío que da la estación, que sale de esa humedad. El rocío no puede pasar de la temperatura."""
+    if hr is not None and not 3 <= hr <= 100:
+        return {"hr": None, "td": None}
+    if td is None or not -60 < td < 40:
+        td = punto_rocio(t, hr)
+    if td is not None and t is not None:
+        td = min(td, t)
+    return {"hr": redondear(hr, 0), "td": redondear(td)}
 
 
 # ---------------------------------------------------------------- escritura
