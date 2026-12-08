@@ -94,6 +94,7 @@ class Cliente:
         """Bytes de la respuesta, o None si no existe (404). Reintenta los fallos pasajeros."""
         if not self.token:
             self.renovar()
+        ultimo = "?"
         for intento in range(5):
             self.esperar_turno()
             token = self.token
@@ -107,14 +108,19 @@ class Cliente:
                 elif e.code == 404:
                     return None
                 elif e.code == 429:
+                    ultimo = "429 (demasiadas peticiones)"
                     time.sleep(5 + 5 * intento)
                 elif e.code < 500:
                     raise RuntimeError(f"la API respondió {e.code}: {e.read()[:200]!r}") from None
                 else:
+                    ultimo = f"{e.code} {e.read()[:200]!r}"
                     time.sleep(2 + 3 * intento)
-            except (urllib.error.URLError, TimeoutError, ConnectionError):
+                if e.code == 401:
+                    ultimo = "401 (token)"
+            except (urllib.error.URLError, TimeoutError, ConnectionError) as e:
+                ultimo = f"{type(e).__name__}: {e}"
                 time.sleep(2 + 3 * intento)
-        raise RuntimeError(f"la API no responde: {url.split('?')[0]}")
+        raise RuntimeError(f"la API no responde ({ultimo}): {url.split('?')[0]}")
 
 
 def wcs(m, operacion, **campos):
