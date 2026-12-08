@@ -21,7 +21,7 @@ del sitio que se mira:
 Cada petición a la API es un miembro, una variable y una hora (no deja pedir un tramo de horas, y pedir un
 pueblo cuesta lo mismo que el recuadro entero). Cada hora serían unas 3.900 por pasada, y la clave se quedó sin
 cupo el 8/12 (es por minuto); cada 6 h son unas 650 (25 miembros × 3 variables × 9 horas), a LIMITE por
-segundo: unos 15 minutos.
+segundo: una media hora.
 
 Si la pasada más reciente ya está descargada (la de --anterior), no se hace nada.
 
@@ -52,9 +52,10 @@ LAT0, LAT1, LON0, LON1, PASO = 40.0, 43.3, -7.1, -1.7, 0.1
 BLOQUE = 5
 HORAS_MIN = 36        # una pasada con menos horas que esto se da por incompleta (aún saliendo)
 HILOS = 2
-LIMITE = 0.75         # peticiones por segundo como mucho: el cupo de la clave es POR MINUTO (el 8/12, a 2 por
-                      # segundo, la mitad dio «You have exceeded your quota… after <el minuto siguiente>»); unas 45
-                      # por minuto, y si aun así salta, se espera al minuto siguiente (ver pedir)
+LIMITE = 0.35         # peticiones por segundo como mucho: el cupo es POR MINUTO y más bajo que los 900 de la
+                      # suscripción (lo pone un servidor interno de Météo-France). El 8/12, a 2 por segundo, la mitad
+                      # dio «You have exceeded your quota… after <el minuto siguiente>», y a 45 por minuto salieron
+                      # de media 21 (esperando al minuto siguiente): unas 21 por minuto, y si salta, se espera (pedir)
 PASO_H = 6            # cada cuántas horas (la lluvia y la nieve, acumuladas en esas horas: cobertura _PT6H)
 VARIABLES = {
     # clave: (cobertura, sufijo de la pasada, altura, convertir, primera hora)
