@@ -14,6 +14,11 @@ name: PE-AROME
 
 on:
   workflow_dispatch:
+    inputs:
+      resubir:
+        description: "Solo volver a subir al visor la última pasada guardada (rama pearome), sin descargar"
+        type: boolean
+        default: false
 
 concurrency:
   group: pearome
@@ -42,18 +47,28 @@ jobs:
           fi
           cat /tmp/anterior.json | head -c 300; echo
 
+      # Si una subida al visor se cortó (el 8/12 se acabó el tiempo a medias y faltaba el índice): la de la rama.
+      - name: Recuperar la última pasada guardada (solo con «resubir»)
+        if: inputs.resubir
+        run: |
+          git fetch -q --depth 1 origin pearome
+          git checkout origin/pearome -- datos/pearome
+          ls datos/pearome | head -3
+
       - name: Instalar eccodes (para leer los GRIB)
+        if: ${{ !inputs.resubir }}
         run: |
           python3 -m pip install -q --user --break-system-packages --only-binary=:all: eccodes
 
       - name: Descargar PE-AROME
+        if: ${{ !inputs.resubir }}
         env:
           METEOFRANCE_CLAVE: ${{ secrets.METEOFRANCE_CLAVE }}
         run: python3 scripts/descargar_pearome.py --anterior /tmp/anterior.json
 
       # Solo si ha bajado una pasada nueva (si no, no hay datos/pearome).
       - name: Guardar en la rama pearome
-        if: hashFiles('datos/pearome/indice.json') != ''
+        if: ${{ !inputs.resubir && hashFiles('datos/pearome/indice.json') != '' }}
         run: |
           mkdir -p /tmp/rama/datos && cp -r datos/pearome /tmp/rama/datos/
           cd /tmp/rama
