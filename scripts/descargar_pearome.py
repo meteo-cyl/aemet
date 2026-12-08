@@ -192,7 +192,17 @@ def main():
     if "--anterior" in sys.argv:
         anterior = comun.leer_json(sys.argv[sys.argv.index("--anterior") + 1], {}).get("pasada")
     cli = Cliente(clave)
-    capac = cli.pedir(wcs(0, "GetCapabilities", language="eng")).decode("utf-8", "replace")
+    # La lista de pasadas (GetCapabilities): la del miembro 001, como en la prueba que funcionó; si no responde,
+    # la de otros (todos tienen las mismas pasadas). El 8/12 la del 000 no respondía.
+    capac = None
+    for m in (1, 0, 2, 3):
+        try:
+            capac = cli.pedir(wcs(m, "GetCapabilities", language="eng")).decode("utf-8", "replace")
+            break
+        except RuntimeError as e:
+            print(f"GetCapabilities del miembro {m:03}: {e}", flush=True)
+    if capac is None:
+        sys.exit("Météo-France no da la lista de pasadas del PE-AROME (GetCapabilities) de ningún miembro.")
     ids = set(re.findall(r"<(?:wcs:)?CoverageId>([^<]+)</", capac))
     pasada, tiempos = pasada_completa(cli, ids)
     if not pasada:
