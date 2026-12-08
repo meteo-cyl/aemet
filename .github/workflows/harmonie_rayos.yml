@@ -1,0 +1,82 @@
+# Rayos previstos por el HARMONIE-AROME de AEMET (Península y Baleares, 2,5 km, 48 h) para el meteograma y el mapa
+# de modelos del visor (scripts/descargar_harmonie_rayos.py). AEMET saca cuatro pasadas al día (00, 06, 12 y
+# 18 UTC), unas 2,5 h después. Esto mira cada hora si hay una pasada nueva (solo el nombre del fichero, sin bajarlo)
+# y, si la hay, la descarga (~22 MB, menos de un minuto), la guarda en la rama «hrayos» y la sube cifrada al visor.
+# Si no hay nada nuevo, acaba en unos segundos.
+#
+# Con la programación de GitHub: si se retrasa o se salta alguna hora, no pasa nada (la pasada se coge a la
+# siguiente). Es un repositorio público: no gasta minutos. No hace falta clave de AEMET; los secretos son los de la
+# subida al visor (VISOR_PASSWORD, FTP_HOST, FTP_USER, FTP_PASSWORD), los mismos que usa la de AEMET.
+
+name: Rayos previstos (HARMONIE-AROME)
+
+on:
+  schedule:
+    - cron: "50 * * * *"
+  workflow_dispatch:
+  # Y al cambiar el programa o este fichero, para ver enseguida que funciona.
+  push:
+    branches: [main]
+    paths:
+      - .github/workflows/harmonie_rayos.yml
+      - scripts/descargar_harmonie_rayos.py
+
+concurrency:
+  group: hrayos
+  cancel-in-progress: false
+
+permissions:
+  contents: write
+
+jobs:
+  hrayos:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      PYTHONUNBUFFERED: "1"
+      PIP_DISABLE_PIP_VERSION_CHECK: "1"
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: Qué pasada se subió la última vez (rama hrayos)
+        run: |
+          if git ls-remote --exit-code --heads origin hrayos >/dev/null; then
+            git fetch -q --depth 1 origin hrayos
+            git show origin/hrayos:datos/hrayos/indice.json > /tmp/anterior.json || echo '{}' > /tmp/anterior.json
+          else
+            echo '{}' > /tmp/anterior.json
+          fi
+          cat /tmp/anterior.json | head -c 300; echo
+
+      - name: Instalar Pillow y numpy (para leer los GeoTIFF)
+        run: |
+          python3 -c "import PIL, numpy" 2>/dev/null || python3 -m pip install -q --user --break-system-packages --only-binary=:all: "Pillow>=10" numpy
+
+      - name: Descargar los rayos previstos
+        timeout-minutes: 5
+        run: python3 scripts/descargar_harmonie_rayos.py --anterior /tmp/anterior.json
+
+      # Solo si ha bajado una pasada nueva (si no, no hay datos/hrayos).
+      - name: Guardar en la rama hrayos
+        if: hashFiles('datos/hrayos/indice.json') != ''
+        run: |
+          mkdir -p /tmp/rama/datos && cp -r datos/hrayos /tmp/rama/datos/
+          cd /tmp/rama
+          git init -q -b hrayos
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add -A
+          git commit -q -m "HARMONIE-AROME rayos $(python3 -c "import json;print(json.load(open('datos/hrayos/indice.json'))['pasada'])")"
+          git push -q --force "https://x-access-token:${{ github.token }}@github.com/${{ github.repository }}.git" hrayos
+
+      - name: Subir al visor (cifrado)
+        if: hashFiles('datos/hrayos/indice.json') != ''
+        env:
+          VISOR_PASSWORD: ${{ secrets.VISOR_PASSWORD }}
+          FTP_HOST: ${{ secrets.FTP_HOST }}
+          FTP_USER: ${{ secrets.FTP_USER }}
+          FTP_PASSWORD: ${{ secrets.FTP_PASSWORD }}
+          FTP_DIR: ${{ vars.FTP_DIR }}
+        run: |
+          python3 -c "import cryptography" 2>/dev/null || python3 -m pip install -q --user --break-system-packages --only-binary=:all: "cryptography>=42"
+          python3 scripts/subir_aemet.py datos/hrayos

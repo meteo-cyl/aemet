@@ -5,7 +5,8 @@
   datos/rayos.json         -> datos/rayos.json.enc          (si está: los rayos pueden fallar)
 
 Con una carpeta como argumento sube en cambio todos los ficheros de esa carpeta (el ensemble de AROME:
-python3 scripts/subir_aemet.py datos/pearome), con su indice.json el último.
+python3 scripts/subir_aemet.py datos/pearome; los rayos previstos del HARMONIE-AROME: datos/hrayos), con su
+indice.json el último.
 
 Se cifran igual que en el visor (AES-256-GCM, clave de la contraseña con PBKDF2-SHA256 y la sal de
 config/cifrado_sal.txt, vector inicial derivado del contenido), así que el visor los lee como siempre.

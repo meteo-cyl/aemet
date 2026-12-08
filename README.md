@@ -27,4 +27,16 @@ y León (`datos/pearome/`, ver `scripts/descargar_pearome.py`).
 [Licence Ouverte Etalab 2.0](https://www.etalab.gouv.fr/wp-content/uploads/2017/04/ETALAB-Licence-Ouverte-v2.0.pdf).
 Aquí solo se recortan, se pasan a °C, mm y cm y se reordenan; los valores son los del modelo.
 
+## Rayos previstos (HARMONIE-AROME de AEMET)
+
+Cada hora mira si AEMET ha sacado una pasada nueva de su HARMONIE-AROME (Península y Baleares, 2,5 km, 48 h;
+pasadas de las 00, 06, 12 y 18 UTC) y, si la hay, deja en la rama [`hrayos`](../../tree/hrayos) los rayos
+previstos (rayos/km² en cada hora y en cada periodo de 3 h, en los 11 tramos de color de AEMET) en una rejilla
+de 0,05° (`datos/hrayos/`, ver `scripts/descargar_harmonie_rayos.py`).
+
+**Fuente: © AEMET**, [modelo HARMONIE-AROME](https://www.aemet.es/es/eltiempo/prediccion/modelosnumericos/harmonie_arome)
+→ descarga de datos georreferenciados (conjunto «Datos del modelo HARMONIE-AROME» de
+[datos.gob.es](https://datos.gob.es/es/catalogo/e05068001-datos-del-modelo-harmonie-arome), CC BY 4.0).
+Aquí solo se pasan los colores a su tramo y se aclara la rejilla; los valores son los del modelo.
+
 Proyecto personal sin ánimo de lucro.
