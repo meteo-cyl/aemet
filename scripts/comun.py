@@ -170,15 +170,16 @@ def escribir_red(red, nombre, fuente, estaciones):
 # ---------------------------------------------------------------- series para las gráficas
 
 SERIES_HORAS = 48
-SERIES_CAMPOS = ["t", "p", "vv", "racha"]   # p = lluvia caída desde la lectura anterior
+SERIES_CAMPOS = ["t", "p", "vv", "racha", "dv"]   # p = lluvia caída desde la lectura anterior; dv = de dónde viene el viento (°)
 
 
 def escribir_series(red, series):
     """Guarda las últimas 48 h de cada estación para las gráficas del visor.
 
-    series: {id: {hora ISO UTC: {"t", "p", "vv", "racha"}}}. Se une con lo que ya había en
+    series: {id: {hora ISO UTC: {"t", "p", "vv", "racha", "dv"}}}. Se une con lo que ya había en
     datos/series/<red>.json (así una red que solo da 24 h llega a 48), se recorta a 48 h y se
-    escribe compacto: por estación, filas [minutos desde «base», t, p, vv, racha].
+    escribe compacto: por estación, filas [minutos desde «base», t, p, vv, racha, dv]. Un fichero
+    anterior con menos campos (sin «dv», hasta el 8/12/2026) se aprovecha igual.
     """
     ruta = DATOS / "series" / f"{red}.json"
     ahora = ahora_utc()
@@ -186,10 +187,11 @@ def escribir_series(red, series):
 
     todas = {}
     previo = leer_json(ruta, None)
-    if previo and previo.get("campos") == SERIES_CAMPOS:
+    campos_previos = previo.get("campos") if previo else None
+    if isinstance(campos_previos, list) and set(campos_previos) <= set(SERIES_CAMPOS):
         base = leer_iso(previo["base"])
         for sid, filas in previo["estaciones"].items():
-            todas[sid] = {iso(base + timedelta(minutes=f[0])): dict(zip(SERIES_CAMPOS, f[1:])) for f in filas}
+            todas[sid] = {iso(base + timedelta(minutes=f[0])): dict(zip(campos_previos, f[1:])) for f in filas}
     for sid, obs in series.items():
         destino = todas.setdefault(sid, {})
         for h, v in obs.items():
@@ -204,7 +206,8 @@ def escribir_series(red, series):
             if momento <= limite or momento > ahora + timedelta(minutes=30):
                 continue
             v = obs[h]
-            fila = [redondear(v.get("t")), redondear(v.get("p"), 2), redondear(v.get("vv"), 0), redondear(v.get("racha"), 0)]
+            fila = [redondear(v.get("t")), redondear(v.get("p"), 2), redondear(v.get("vv"), 0), redondear(v.get("racha"), 0),
+                    redondear(v.get("dv"), 0)]
             if any(x is not None for x in fila):
                 filas.append([int((momento - base).total_seconds() // 60)] + fila)
         if filas:

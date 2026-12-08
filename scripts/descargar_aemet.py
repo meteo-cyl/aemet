@@ -107,7 +107,7 @@ def main():
         prov = provincias.de(e["lat"], e["lon"])
         if not prov or not e["horas"]:
             continue
-        series[e["id"]] = {h: {"t": v.get("temp"), "p": v.get("prec"), "vv": v.get("vien"), "racha": v.get("rach")}
+        series[e["id"]] = {h: {"t": v.get("temp"), "p": v.get("prec"), "vv": v.get("vien"), "racha": v.get("rach"), "dv": v.get("dv")}
                            for h, v in e["horas"].items()}
         horas = sorted(e["horas"])
         con_t = [h for h in horas if e["horas"][h].get("temp") is not None]
