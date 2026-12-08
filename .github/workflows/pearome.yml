@@ -4,16 +4,15 @@
 # la descarga (~6 min), la guarda en la rama «pearome» y la sube cifrada al visor. Si no hay nada nuevo, acaba
 # en unos segundos.
 #
-# Aquí sí se usa la programación de GitHub: si se retrasa o se salta alguna hora, no pasa nada (la pasada se
-# coge a la siguiente). Es un repositorio público: no gasta minutos.
+# Sin programación de GitHub (no arrancaba): la lanza una vez por hora, desde y 20, la tarea programada (cron)
+# del hosting, que abre lanzar_aemet.php en la carpeta del visor. También se puede lanzar a mano (Run workflow).
+# Es un repositorio público: no gasta minutos.
 # Secretos: METEOFRANCE_CLAVE (el APPLICATION_ID del portal de Météo-France) y los de la subida al visor
 # (VISOR_PASSWORD, FTP_HOST, FTP_USER, FTP_PASSWORD), los mismos que usa la de AEMET.
 
 name: PE-AROME
 
 on:
-  schedule:
-    - cron: "20 * * * *"
   workflow_dispatch:
 
 concurrency:
