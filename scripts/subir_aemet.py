@@ -1,7 +1,8 @@
 """Cifra los ficheros de AEMET y los sube por FTP a la carpeta del visor, sin tocar nada más.
 
   datos/redes/aemet.json   -> datos/redes/aemet.json.enc
-  datos/series/aemet.json  -> datos/series/aemet.json.enc
+  datos/series/aemet.json  -> datos/series/aemet.json.gz.enc  (comprimido: con lo de cada 10 minutos pesa
+                                                         unos 6 MB; así, como un quinto)
   datos/rayos.json         -> datos/rayos.json.enc          (si está: los rayos pueden fallar)
 
 Con una carpeta como argumento sube en cambio todos los ficheros de esa carpeta (el ensemble de AROME:
@@ -20,6 +21,7 @@ si la cuenta FTP no entra directamente en la carpeta del visor.
 Uso:  python3 scripts/subir_aemet.py [carpeta]
 """
 import base64
+import gzip
 import hashlib
 import hmac
 import io
@@ -39,6 +41,7 @@ RAIZ = Path(__file__).resolve().parent.parent
 ITERACIONES = 310_000
 FICHEROS = ["datos/redes/aemet.json", "datos/series/aemet.json"]
 OPCIONALES = ["datos/rayos.json"]
+COMPRIMIDOS = {"datos/series/aemet.json"}   # se suben con gzip, como <fichero>.gz.enc (el visor los lee con gz)
 
 
 def fallar(mensaje):
@@ -107,10 +110,15 @@ def main():
             fallar("FTP: " + subir_ftp.explicar(e, os.environ.get("FTP_HOST", ""), 21))
         try:
             clave = clave_buena(ftp, claves)
+            subir = [rel + ".gz" if rel in COMPRIMIDOS else rel for rel in subir]
             for rel in subir:
                 destino = sitio / (rel + ".enc")
                 destino.parent.mkdir(parents=True, exist_ok=True)
-                destino.write_bytes(cifrar(clave, (RAIZ / rel).read_bytes(), rel))
+                if rel.removesuffix(".gz") in COMPRIMIDOS:
+                    datos = gzip.compress((RAIZ / rel.removesuffix(".gz")).read_bytes(), 9, mtime=0)
+                else:
+                    datos = (RAIZ / rel).read_bytes()
+                destino.write_bytes(cifrar(clave, datos, rel))
             for carpeta in sorted({"datos"} | {str(Path(rel).parent) for rel in subir}):   # casi siempre ya existen
                 try:
                     ftp.mkd(carpeta)

@@ -15,7 +15,8 @@ viento actuales pasan a ser los de hace 10-20 minutos en vez de los de la últim
 última hora sale de sumar sus seis tramos y la máxima y la mínima de hoy cuentan también esos valores. La
 clave de AEMET caduca a los 3 meses: si no hay clave, no vale o AEMET no responde, se queda todo como antes
 (horario) y se deja aviso en CLAVE_MAL (el workflow lo convierte en un fallo una vez al día, para que llegue
-un correo).
+un correo). Lo de cada 10 minutos se va guardando (48 h, en datos/series/aemet_10min.json) y entra también en la
+serie de las gráficas, que así tiene un punto cada 10 minutos donde lo hay (ver serie_con_diez).
 
 Uso:  python3 scripts/descargar_aemet.py
 """
@@ -37,6 +38,9 @@ BASE = "https://www.aemet.es"
 
 DIEZ = "https://opendata.aemet.es/opendata/api/observacion/convencional/diezminutal/todas"
 CLAVE_MAL = Path("/tmp/aemet_clave_mal.txt")
+# Lo de cada 10 minutos de las últimas 48 h, para las gráficas (OpenData solo da la última hora: se va juntando).
+# Va en la rama «datos» con las series, pero no se sube al visor: lo que se sube es la serie ya unida.
+DIEZ_GUARDADO = comun.DATOS / "series" / "aemet_10min.json"
 # Lo de cada 10 minutos: nuestro nombre -> (campo, su bandera de calidad, factor). El viento viene en m/s.
 CAMPOS10 = {"t": ("TA", "QTA", 1), "hr": ("HR", "QHR", 1), "vv": ("VV10m", "QVV10m", 3.6),
             "racha": ("VMAX10m", "QVMAX10m", 3.6), "dv": ("DV10m", "QDV10m", 1), "p": ("PREC", "QPREC", 1)}
@@ -216,6 +220,8 @@ def main():
         mejorar_con_diez(fila, diez.get(e["id"]), ahora, medianoche)
         salida.append(fila)
 
+    guardado = guardar_diez(diez, series, ahora)
+    series = {sid: serie_con_diez(horas, guardado.get(sid)) for sid, horas in series.items()}
     n = comun.escribir_red("aemet", "AEMET", "AEMET", salida)
     comun.escribir_series("aemet", series)
     print(f"AEMET: {n} estaciones ({len(nombres)} nombres en la página)")
@@ -246,6 +252,69 @@ def mejorar_con_diez(fila, lista, ahora, medianoche):
     if de_hoy:
         fila["tmax"] = max([x for x in (fila["tmax"], *de_hoy) if x is not None])
         fila["tmin"] = min([x for x in (fila["tmin"], *de_hoy) if x is not None])
+
+
+def guardar_diez(diez, series, ahora):
+    """Une lo de cada 10 minutos de esta vez con lo guardado, se queda con las últimas 48 h de las estaciones
+    de la serie y lo guarda. Devuelve {IDEMA: {datetime UTC: {t, p, vv, racha, dv}}}."""
+    campos = comun.SERIES_CAMPOS
+    todas = {}
+    previo = comun.leer_json(DIEZ_GUARDADO, None)
+    if previo and previo.get("campos") == campos:
+        base = comun.leer_iso(previo["base"])
+        for sid, filas in previo["estaciones"].items():
+            todas[sid] = {base + timedelta(minutes=f[0]): dict(zip(campos, f[1:])) for f in filas}
+    for sid, lista in diez.items():
+        destino = todas.setdefault(sid, {})
+        for cuando, v in lista:
+            destino[cuando.replace(second=0)] = {c: v.get(c) for c in campos}
+    limite = ahora - timedelta(hours=comun.SERIES_HORAS)
+    base = limite.replace(second=0, microsecond=0)
+    todas = {sid: {c: v for c, v in obs.items() if limite < c <= ahora + timedelta(minutes=30)}
+             for sid, obs in todas.items() if sid in series}
+    todas = {sid: obs for sid, obs in todas.items() if obs}
+    comun.escribir_json(DIEZ_GUARDADO, {
+        "generado": comun.iso(ahora), "base": comun.iso(base), "campos": campos,
+        "estaciones": {sid: [[int((c - base).total_seconds() // 60)] + [obs[c].get(x) for x in campos] for c in sorted(obs)]
+                       for sid, obs in todas.items()}})
+    return todas
+
+
+def serie_con_diez(horas, diez):
+    """La serie de una estación para la gráfica: lo horario ({hora ISO: valores}, las últimas 24 h) con lo de
+    cada 10 minutos ({datetime: valores}) donde lo hay.
+
+    En la serie, «p» es la lluvia desde la lectura anterior y la gráfica la va sumando, así que cada hora va
+    entera de una forma o de otra: si están sus seis tramos de 10 minutos con lluvia, van esos seis (y no el
+    dato horario); si falta alguno y ya está el dato horario, los tramos que haya van sin lluvia (temperatura
+    y viento sí) y la lluvia de la hora la pone el dato horario; la hora que aún no tiene dato horario (la que
+    está en curso) va con sus tramos tal cual. Las horas de hace más de 24 h que ya no trae el fichero horario
+    se quedan como estaban en la serie guardada."""
+    if not diez:
+        return horas
+    ultima = max((comun.leer_iso(h) for h in horas), default=None)
+
+    def fin(c):   # la hora en punto en que termina su hora: 23:10 … 00:00 -> 00:00
+        return c if c.minute == 0 else c.replace(minute=0) + timedelta(hours=1)
+
+    vistas = {}
+
+    def completa(f):
+        if f not in vistas:
+            vistas[f] = all((diez.get(f - timedelta(minutes=m)) or {}).get("p") is not None for m in range(0, 60, 10))
+        return vistas[f]
+
+    salida = {}
+    for c, v in diez.items():
+        f = fin(c)
+        if completa(f) or ultima is None or f > ultima:
+            salida[comun.iso(c)] = v
+        elif c != f:
+            salida[comun.iso(c)] = {**v, "p": None}
+    for h, v in horas.items():
+        if not completa(comun.leer_iso(h)):
+            salida[h] = v
+    return salida
 
 
 if __name__ == "__main__":
