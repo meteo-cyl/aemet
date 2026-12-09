@@ -33,7 +33,7 @@ jobs:
   pearome:
     runs-on: ubuntu-latest
     # El 9/12 la descarga pasó de 55 min (Météo-France contestaba muy despacio) y se cortaba a medias dos veces.
-    timeout-minutes: 150
+    timeout-minutes: 180
     env:
       PYTHONUNBUFFERED: "1"
       PIP_DISABLE_PIP_VERSION_CHECK: "1"

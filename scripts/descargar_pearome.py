@@ -58,7 +58,7 @@ LIMITE = 10 / 60      # (desde el 9/12, más despacio: 10 por minuto, bien por d
                       # suscripción (lo pone un servidor interno de Météo-France). El 8/12, a 2 por segundo, la mitad
                       # dio «You have exceeded your quota… after <el minuto siguiente>», y a 45 por minuto salieron
                       # de media 21 (esperando al minuto siguiente): unas 21 por minuto, y si salta, se espera (pedir)
-ESPERA_429 = 30 * 60  # segundos seguidos de «sin cupo» (429) que se aguantan antes de rendirse (la Action dura hasta 150 min)
+ESPERA_429 = 45 * 60  # segundos seguidos de «sin cupo» (429) que se aguantan antes de rendirse (la Action dura hasta 180 min)
 PASO_H = 6            # cada cuántas horas (la lluvia y la nieve, acumuladas en esas horas: cobertura _PT6H)
 VARIABLES = {
     # clave: (cobertura, sufijo de la pasada, altura, convertir, primera hora)
