@@ -31,6 +31,7 @@ import gzip
 import json
 import os
 import re
+import socket
 import sys
 import tempfile
 import threading
@@ -109,12 +110,31 @@ class Cliente:
 
         «Sin cupo» (429) no gasta intentos: se espera a la hora que dice Météo-France (el minuto siguiente) y se
         vuelve a probar, todos los hilos a la vez, hasta ESPERA_429 seguidos. El 9/12 (02:50 y 13:50 UTC) nos dijo
-        «sin cupo» 5 minutos seguidos nada más empezar, con muy pocas peticiones, y con 5 intentos se rendía."""
+        «sin cupo» 5 minutos seguidos nada más empezar, con muy pocas peticiones, y con 5 intentos se rendía.
+
+        «Caída» (no deja ni conectar, o 502/503/504) tampoco gasta intentos: se espera medio minuto y se vuelve a
+        probar, todos a la vez, y cuenta en el mismo tiempo de espera que el «sin cupo». El 9/12 (19:50 UTC),
+        tras 7 min de «sin cupo», contestó «Connection refused» y con 5 intentos (unos 40 s) se rendía."""
         if not self.token:
             self.renovar()
         ultimo = "?"
         intento = 0
-        bloqueado = None   # desde cuándo (monotonic) dura el «sin cupo»
+        bloqueado = None   # desde cuándo (monotonic) dura el «sin cupo» o la caída
+
+        def esperar(motivo, segundos):
+            """True si hay que seguir esperando (y frena a todos), False si ya se ha esperado demasiado."""
+            nonlocal bloqueado
+            ahora = time.monotonic()
+            if bloqueado is None:
+                bloqueado = ahora
+            if ahora - bloqueado > ESPERA_429:
+                return False
+            if ahora - bloqueado >= 120 and ahora - self.avisado >= 300:   # solo los bloqueos largos, y poco
+                self.avisado = ahora
+                print(f"  Météo-France: {motivo} desde hace {int(ahora - bloqueado) // 60} min; se sigue esperando", flush=True)
+            self.frenar(segundos)
+            return True
+
         while intento < 5:
             self.esperar_turno()
             token = self.token
@@ -131,16 +151,14 @@ class Cliente:
                 elif e.code == 429:
                     cuerpo = e.read()[:1500].decode("utf-8", "replace")
                     ultimo = f"429 (demasiadas peticiones): {cuerpo[cuerpo.find('You have'):][:400] if 'You have' in cuerpo else cuerpo[:400]}"
-                    ahora = time.monotonic()
-                    if bloqueado is None:
-                        bloqueado = ahora
-                    if ahora - bloqueado > ESPERA_429:
+                    if not esperar("sin cupo", 61 - time.time() % 60 + 1):   # al minuto siguiente (y 1 s de margen)
                         break
-                    if ahora - bloqueado >= 120 and ahora - self.avisado >= 300:   # solo los bloqueos largos, y poco
-                        self.avisado = ahora
-                        print(f"  Météo-France: sin cupo desde hace {int(ahora - bloqueado) // 60} min; se sigue esperando", flush=True)
-                    self.frenar(61 - time.time() % 60 + 1)   # al minuto siguiente (y un segundo de margen)
-                    continue                                   # no gasta intento
+                    continue                                                  # no gasta intento
+                elif e.code in (502, 503, 504):
+                    ultimo = f"{e.code} (caída)"
+                    if not esperar("caída", 30):
+                        break
+                    continue
                 elif e.code < 500:
                     raise RuntimeError(f"la API respondió {e.code}: {e.read()[:200]!r}") from None
                 else:
@@ -148,7 +166,11 @@ class Cliente:
                     time.sleep(2 + 3 * intento)
             except (urllib.error.URLError, TimeoutError, ConnectionError) as e:
                 ultimo = f"{type(e).__name__}: {e}"
-                time.sleep(2 + 3 * intento)
+                if isinstance(getattr(e, "reason", e), (ConnectionRefusedError, socket.gaierror)):   # no deja ni conectar
+                    if not esperar("caída (no deja conectar)", 30):
+                        break
+                    continue
+                time.sleep(5 + 10 * intento)   # algo que tarda o se corta: reintento normal
             intento += 1
         raise RuntimeError(f"la API no responde ({ultimo}): {url.split('?')[0]}")
 
