@@ -50,7 +50,7 @@ MIEMBROS = 25
 # Rejilla: nudos cada 0,1° de LAT0 a LAT1 y de LON0 a LON1 (Castilla y León con un poco de margen).
 LAT0, LAT1, LON0, LON1, PASO = 40.0, 43.3, -7.1, -1.7, 0.1
 BLOQUE = 5
-HORAS_MIN = 36        # una pasada con menos horas que esto se da por incompleta (aún saliendo)
+HORAS_MIN = 48        # una pasada con menos horas que esto se da por incompleta (aún saliendo; enteras llegan a 51 h)
 HILOS = 2
 LIMITE = 0.35         # peticiones por segundo como mucho: el cupo es POR MINUTO y más bajo que los 900 de la
                       # suscripción (lo pone un servidor interno de Météo-France). El 8/12, a 2 por segundo, la mitad

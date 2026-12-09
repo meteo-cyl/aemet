@@ -1,18 +1,19 @@
 # Rayos previstos por el HARMONIE-AROME de AEMET (Península y Baleares, 2,5 km, 48 h) para el meteograma y el mapa
 # de modelos del visor (scripts/descargar_harmonie_rayos.py). AEMET saca cuatro pasadas al día (00, 06, 12 y
-# 18 UTC), unas 2,5 h después. Esto mira cada hora si hay una pasada nueva (solo el nombre del fichero, sin bajarlo)
+# 18 UTC), unas 2 h 35–2 h 40 después. Esto mira si hay una pasada nueva (solo el nombre del fichero, sin bajarlo)
 # y, si la hay, la descarga (~22 MB, menos de un minuto), la guarda en la rama «hrayos» y la sube cifrada al visor.
 # Si no hay nada nuevo, acaba en unos segundos.
 #
-# Con la programación de GitHub: si se retrasa o se salta alguna hora, no pasa nada (la pasada se coge a la
-# siguiente). Es un repositorio público: no gasta minutos. No hace falta clave de AEMET; los secretos son los de la
+# La lanza a horas fijas la tarea programada (cron) del hosting (lanzar_aemet.php del visor): 3 h 10 después de
+# cada pasada (03:10, 09:10, 15:10, 21:10 UTC), ya entera, y otra vez una hora después. La programación de GitHub
+# de aquí abajo es solo de reserva (a veces se retrasa o se salta). Es un repositorio público: no gasta minutos. No hace falta clave de AEMET; los secretos son los de la
 # subida al visor (VISOR_PASSWORD, FTP_HOST, FTP_USER, FTP_PASSWORD), los mismos que usa la de AEMET.
 
 name: Rayos previstos (HARMONIE-AROME)
 
 on:
   schedule:
-    - cron: "50 * * * *"
+    - cron: "40 4,10,16,22 * * *"
   workflow_dispatch:
   # Y al cambiar el programa o este fichero, para ver enseguida que funciona.
   push:
