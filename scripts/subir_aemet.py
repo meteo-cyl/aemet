@@ -1,9 +1,11 @@
-"""Cifra los ficheros de AEMET y los sube por FTP a la carpeta del visor, sin tocar nada más.
+"""Cifra los ficheros de AEMET (y de las carreteras de la Junta) y los sube por FTP a la carpeta del visor, sin tocar nada más.
 
   datos/redes/aemet.json   -> datos/redes/aemet.json.enc
   datos/series/aemet.json  -> datos/series/aemet.json.gz.enc  (comprimido: con lo de cada 10 minutos pesa
                                                          unos 6 MB; así, como un quinto)
   datos/rayos.json         -> datos/rayos.json.enc          (si está: los rayos pueden fallar)
+  datos/redes/carreteras.json, datos/series/carreteras.json  -> lo mismo con .enc (si están: las carreteras
+                                                             de la Junta pueden fallar sin parar a AEMET)
 
 Con una carpeta como argumento sube en cambio todos los ficheros de esa carpeta (el ensemble de AROME:
 python3 scripts/subir_aemet.py datos/pearome; los rayos previstos del HARMONIE-AROME: datos/hrayos), con su
@@ -40,7 +42,7 @@ import subir_ftp
 RAIZ = Path(__file__).resolve().parent.parent
 ITERACIONES = 310_000
 FICHEROS = ["datos/redes/aemet.json", "datos/series/aemet.json"]
-OPCIONALES = ["datos/rayos.json"]
+OPCIONALES = ["datos/rayos.json", "datos/redes/carreteras.json", "datos/series/carreteras.json"]
 COMPRIMIDOS = {"datos/series/aemet.json"}   # se suben con gzip, como <fichero>.gz.enc (el visor los lee con gz)
 
 

@@ -257,7 +257,7 @@ def mejorar_con_diez(fila, lista, ahora, medianoche):
 def guardar_diez(diez, series, ahora):
     """Une lo de cada 10 minutos de esta vez con lo guardado, se queda con las últimas 48 h de las estaciones
     de la serie y lo guarda. Devuelve {IDEMA: {datetime UTC: {t, p, vv, racha, dv}}}."""
-    campos = comun.SERIES_CAMPOS
+    campos = ["t", "p", "vv", "racha", "dv"]   # los de la serie (sin «tc», que es solo de carreteras)
     todas = {}
     previo = comun.leer_json(DIEZ_GUARDADO, None)
     if previo and previo.get("campos") == campos:

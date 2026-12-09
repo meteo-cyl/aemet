@@ -1,9 +1,10 @@
-# Cada 10 minutos: descarga las estaciones de AEMET y sus rayos de las últimas 24 h, guarda las últimas 48 h
+# Cada 10 minutos: descarga las estaciones de AEMET y sus rayos de las últimas 24 h y las estaciones de carreteras
+# de la Junta de Castilla y León (datos abiertos, CC BY 4.0; desde el 9/12/2026), guarda las últimas 48 h
 # en la rama «datos» de este repositorio y sube los ficheros, cifrados con la contraseña del visor, a su
 # carpeta del hosting. AEMET publica los rayos en una imagen por hora: aquí salen en cuanto la publica.
 #
 # El repositorio es público para que GitHub Actions no cuente minutos. Aquí solo hay datos abiertos de
-# AEMET y el programa que los descarga; el visor, sus otras redes y las claves no están aquí. Las
+# AEMET y de la Junta y el programa que los descarga; el visor, sus otras redes y las claves no están aquí. Las
 # contraseñas van como secretos (Settings → Secrets and variables → Actions), que no se ven aunque el
 # repositorio sea público: VISOR_PASSWORD, FTP_HOST, FTP_USER y FTP_PASSWORD.
 #
@@ -37,6 +38,7 @@ jobs:
             git fetch --depth 1 origin datos
             git --work-tree=. checkout origin/datos -- datos/series || true
             git --work-tree=. checkout origin/datos -- datos/rayos.json || true   # por si fallan los rayos
+            git --work-tree=. checkout origin/datos -- datos/historial || true    # carreteras: lecturas de 8 días
           fi
 
       # Con AEMET_API_KEY, además lo de cada 10 minutos de AEMET OpenData; sin ella (o caducada: dura 3 meses),
@@ -56,9 +58,17 @@ jobs:
           python3 -c "import PIL" 2>/dev/null || python3 -m pip install -q --user --break-system-packages --only-binary=:all: "Pillow>=10"
           python3 scripts/descargar_rayos.py
 
+      # Carreteras de la Junta (datos abiertos, CC BY 4.0): una petición por tipo de estación con lo de los últimos
+      # ~70 min. Si falla, AEMET se sube igual (y en el visor siguen las carreteras de la vez anterior).
+      - name: Descargar carreteras (Junta de Castilla y León)
+        continue-on-error: true
+        timeout-minutes: 2
+        run: python3 scripts/descargar_carreteras_jcyl.py
+
       - name: Guardar en la rama datos
         run: |
           mkdir -p /tmp/rama/datos && cp -r datos/redes datos/series /tmp/rama/datos/
+          cp -r datos/historial /tmp/rama/datos/ 2>/dev/null || true
           cp datos/rayos.json /tmp/rama/datos/ 2>/dev/null || true
           cp README.md /tmp/rama/
           cd /tmp/rama

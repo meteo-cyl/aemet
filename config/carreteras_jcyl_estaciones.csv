@@ -1,0 +1,117 @@
+id,tipo,lat,lon,municipio,provincia
+AV_ARESP_CAR_0001,SaltSilo,40.20992,-5.08025,Arenas de San Pedro,avila
+AV_AREVA_CAR_0001,SaltSilo,41.07067,-4.72928,Arévalo,avila
+AV_AVILA_CAR_0001,SaltSilo,40.66368,-4.67836,Ávila,avila
+AV_GALSO_CAR_0001,SaltSilo,40.71156,-5.11779,Gallegos de Sobrinos,avila
+AV_HOYOC_CAR_0001,RoadFrostSensor,40.39216,-4.99501,Hoyocasero,avila
+AV_NAMNA_CAR_0001,RoadFrostSensor,40.591,-4.33274,Las Navas del Marqués,avila
+AV_HERLL_CAR_0001,SaltSilo,40.33183,-5.44939,Llanos Tormes,avila
+AV_MALCO_CAR_0001,SaltSilo,40.53326,-5.34491,Malpartida de Corneja,avila
+AV_NAVLM_CAR_0001,SaltSilo,40.46352,-4.75645,Navalmoral,avila
+AV_NAVPI_CAR_0001,SaltSilo,40.57427,-4.41482,Navalperal de Pinares,avila
+AV_NAVGR_CAR_0001,SaltSilo,40.3585,-5.12207,Navarredonda de Gredos,avila
+AV_NAVRR_CAR_0001,SaltSilo,40.37322,-4.88311,Navarrevisca,avila
+AV_SOTAL_CAR_0001,RoadFrostSensor,40.49926,-4.73529,Sotalbo,avila
+BU_PEBAL_CAR_0001,SaltSilo,42.78041,-3.61781,Altos,burgos
+BU_ARMCO_CAR_0001,SaltSilo,42.72265,-2.69564,Condado de Treviño,burgos
+BU_HUERE_CAR_0001,RoadFrostSensor,41.88434,-3.31524,Huerta del Rey,burgos
+BU_VILLT_CAR_0001,SaltSilo,42.68312,-3.61391,Los Altos,burgos
+BU_BALBA_CAR_0001,SaltSilo,42.24499,-4.04416,Los Balbases,burgos
+BU_OLSSA_CAR_0001,SaltSilo,42.40239,-4.03913,Olmillos de Sasamón,burgos
+BU_PENDU_CAR_0001,SaltSilo,41.70371,-3.44816,Peñaranda de Duero,burgos
+BU_QUISI_CAR_0001,SaltSilo,41.96991,-3.03493,Quintanar de la Sierra,burgos
+BU_RIOSI_CAR_0001,RoadFrostSensor,42.17882,-3.22597,Riocavado de la Sierra,burgos
+BU_SALIN_CAR_0001,SaltSilo,41.99353,-3.25783,Salas de los Infantes,burgos
+BU_SANDS_CAR_0001,SaltSilo,41.70401,-3.44805,Santo Domingo de Silos,burgos
+BU_VILSM_CAR_0001,SaltSilo,42.36301,-4.03675,Sasamón,burgos
+BU_NUAUR_CAR_0001,SaltSilo,42.6021,-3.82008,Úrbel del castillo,burgos
+BU_QUYVA_CAR_0001,SaltSilo,42.97771,-3.22413,Valle de Losa,burgos
+BU_LAYVA_CAR_0001,SaltSilo,43.09399,-3.42345,Valle de Mena,burgos
+BU_CAVVA_CAR_0001,SaltSilo,43.02321,-3.85703,Valle de Valdebezana,burgos
+BU_VALMA_CAR_0001,SaltSilo,42.2975,-3.27689,Valmala,burgos
+BU_VILLS_CAR_0001,RoadFrostSensor,42.39506,-4.10876,Villasandino,burgos
+LE_NORAL_CAR_0001,RoadFrostSensor,42.16532,-5.82962,Alija del infantado,leon
+LE_ASTOR_CAR_0001,SaltSilo,42.45919,-6.0646,Astorga,leon
+LE_SILBE_CAR_0001,RoadFrostSensor,42.31079,-6.71894,Benuza,leon
+LE_BERRC_CAR_0001,SaltSilo,42.39229,-5.14331,Bercianos del Real Camino,leon
+LE_SIRBO_CAR_0001,RoadFrostSensor,42.93833,-4.91361,Boca de Huérgano,leon
+LE_BURON_CAR_0001,SaltSilo,43.01654,-5.0286,Burón,leon
+LE_PIBCA_CAR_0001,RoadFrostSensor,42.95049,-6.1963,Cabrillanes,leon
+LE_FRECU_CAR_0001,RoadFrostSensor,42.68126,-6.57378,Cubillos del Sil,leon
+LE_BURRA_CAR_0001,RoadFrostSensor,42.4158,-5.22217,El Burgo Ranero,leon
+LE_BANEN_CAR_0001,SaltSilo,42.27371,-6.69219,Encinedo,leon
+LE_VALMA_CAR_0001,SaltSilo,42.84975,-5.48184,Matallana de Torío,leon
+LE_PALSI_CAR_0001,RoadFrostSensor,42.87958,-6.42158,Palacios del Sil,leon
+LE_PUELI_CAR_0001,SaltSilo,42.99627,-5.26224,Puebla de Lillo,leon
+LE_OMARE_CAR_0001,RoadFrostSensor,42.80132,-6.09131,Riello,leon
+LE_OLSSA_CAR_0001,SaltSilo,42.82851,-5.17999,Sabero,leon
+LE_SABER_CAR_0001,RoadFrostSensor,42.83695,-5.15361,Sabero,leon
+LE_SAHAG_CAR_0002,SaltSilo,42.38452,-5.0273,Sahagún,leon
+LE_VILSN_CAR_0001,SaltSilo,42.95596,-6.03449,San Emiliano,leon
+LE_RIBSA_CAR_0001,SaltSilo,42.53689,-5.58317,Santovenia de la Valdoncina,leon
+LE_GARSO_CAR_0001,SaltSilo,42.79929,-5.82068,Soto y Amiío,leon
+LE_TOREN_CAR_0001,SaltSilo,42.715,-6.51884,Toreno,leon
+LE_CARVL_CAR_0001,SaltSilo,42.77137,-4.98505,Valderrueda,leon
+LE_PABVE_CAR_0001,SaltSilo,42.83976,-5.32943,Vegaquemada,leon
+LE_VILLB_CAR_0001,SaltSilo,42.93553,-6.32662,Villablino,leon
+LE_PALVI_CAR_0001,SaltSilo,42.45438,-5.49874,Villanueva de las Manzanas,leon
+PA_NESAG_CAR_0001,SaltSilo,42.83759,-4.23486,Aguilar de campoo,palencia
+PA_CARCO_CAR_0001,SaltSilo,42.34811,-4.62076,Carrión de los Condes,palencia
+PA_CERCU_CAR_0001,RoadFrostSensor,42.35812,-4.8107,Cervatos de la Cueza,palencia
+PA_CERPS_CAR_0001,SaltSilo,42.87241,-4.50067,Cervera de Pisuerga,palencia
+PA_CEVNA_CAR_0001,RoadFrostSensor,41.85694,-4.14446,Cevico Navero,palencia
+PA_GUARD_CAR_0001,SaltSilo,42.8107,-4.84969,Guardo,palencia
+PA_HERPI_CAR_0001,SaltSilo,42.60628,-4.34693,Herrera de Pisuerga,palencia
+PA_PIEPE_CAR_0001,RoadFrostSensor,43.04153,-4.45813,La Pernía,palencia
+PA_PALNC_CAR_0001,SaltSilo,42.02127,-4.54373,Palencia,palencia
+PA_REICE_CAR_0001,SaltSilo,41.97483,-4.36246,Reinoso de Cerrato,palencia
+PA_SALDA_CAR_0001,SaltSilo,42.52036,-4.74424,Saldaña,palencia
+SA_ALDSI_CAR_0001,SaltSilo,40.61217,-6.09774,Aldeanueva sierra,salamanca
+SA_BOVRA_CAR_0001,SaltSilo,40.87089,-5.22683,Bóveda Rio Almar,salamanca
+SA_CIURO_CAR_0001,SaltSilo,40.57484,-6.56716,Ciudad Rodrigo,salamanca
+SA_GUIJU_CAR_0001,SaltSilo,40.53467,-5.67745,Guijuelo,salamanca
+SA_POIVI_CAR_0001,SaltSilo,40.99861,-5.6555,Villares de la Reina,salamanca
+SG_FRAAY_CAR_0001,SaltSilo,41.37249,-3.35094,Ayllón,segovia
+SG_GRPAY_CAR_0001,RoadFrostSensor,41.29855,-3.21532,Ayllón,segovia
+SG_CABEZ_CAR_0001,SaltSilo,41.22291,-3.93182,Cabezuela,segovia
+SG_PINCE_CAR_0001,RoadFrostSensor,41.20519,-3.47183,Cerezo de Arriba,segovia
+SG_CUELL_CAR_0001,SaltSilo,41.36659,-4.29855,Cuéllar,segovia
+SG_ENCIL_CAR_0001,SaltSilo,41.0357,-4.13899,Encinillas,segovia
+SG_NAVAS_CAR_0001,SaltSilo,41.14073,-4.48002,Nava de la Asunción,segovia
+SG_OTEHE_CAR_0001,SaltSilo,40.80875,-4.21964,Otero de Herreros,segovia
+SG_PRNRE_CAR_0001,SaltSilo,40.82088,-4.01638,Real Sitio de San Ildefonso,segovia
+SG_PRNRE_CAR_0002,RoadFrostSensor,40.78931,-4.00375,Real Sitio de San Ildefonso,segovia
+SG_TORRE_CAR_0001,SaltSilo,41.47728,-3.8637,Torreadrada,segovia
+SO_ALMZN_CAR_0002,SaltSilo,41.48093,-2.55116,Almazan,soria
+SO_BARAO_CAR_0001,SaltSilo,41.29757,-2.66485,Baraona,soria
+SO_GOMAR_CAR_0001,SaltSilo,41.61841,-2.22869,Gómara,soria
+SO_ESTME_CAR_0001,SaltSilo,41.16205,-2.42228,Medinaceli,soria
+SO_OLVEG_CAR_0001,SaltSilo,41.73581,-1.94842,Ólvega,soria
+SO_RETSO_CAR_0001,SaltSilo,41.31496,-2.98672,Retortillo de Soria,soria
+SO_SANLY_CAR_0001,SaltSilo,41.82527,-3.07597,San Leonardo de Yagüe,soria
+SO_SORIA_CAR_0001,SaltSilo,41.77631,-2.48533,Soria,soria
+SO_VILRI_CAR_0001,SaltSilo,42.07728,-2.34343,Villar del Río,soria
+SO_VINUE_CAR_0001,SaltSilo,41.90977,-2.75081,Vinuesa,soria
+VA_FOMPE_CAR_0001,RoadFrostSensor,41.5314,-4.14842,Fompedraza,valladolid
+VA_ISCAR_CAR_0001,RoadFrostSensor,41.35013,-4.53261,Íscar,valladolid
+VA_MAYOR_CAR_0001,RoadFrostSensor,42.18437,-5.28574,Mayorga,valladolid
+VA_MEDRI_CAR_0001,SaltSilo,41.89145,-5.05199,Medina de Rioseco,valladolid
+VA_VALLA_CAR_0001,RoadFrostSensor,41.62659,-4.70981,Valladolid,valladolid
+VA_ZARAT_CAR_0001,RoadFrostSensor,41.65055,-4.81816,Zaratán,valladolid
+ZA_BERSA_CAR_0001,SaltSilo,41.35305,-6.11279,Bermillo de sayago,zamora
+ZA_CANIL_CAR_0001,SaltSilo,41.17111,-5.37029,Cañizal,zamora
+ZA_CUBTV_CAR_0001,SaltSilo,41.26555,-5.68973,El Cubo de Tierra del Vino,zamora
+ZA_GALEN_CAR_0001,RoadFrostSensor,42.10499,-6.66501,Galende,zamora
+ZA_SAMGA_CAR_0001,RoadFrostSensor,42.16972,-6.73445,Galende,zamora
+ZA_HEDRL_CAR_0001,SaltSilo,42.0533,-6.87897,Lubián,zamora
+ZA_SAPMA_CAR_0001,RoadFrostSensor,41.90583,-6.38251,Mahíde,zamora
+ZA_MUECA_CAR_0001,RoadFrostSensor,42.13278,-6.32112,Muelas de los Caballeros,zamora
+ZA_CIOVI_CAR_0001,SaltSilo,41.97083,-6.24056,Otero de Bodas,zamora
+ZA_PENAU_CAR_0001,RoadFrostSensor,41.3075,-5.85222,Peñausende,zamora
+ZA_VISPI_CAR_0001,RoadFrostSensor,42.06889,-7.00528,Pías,zamora
+ZA_PORTO_CAR_0001,RoadFrostSensor,42.16611,-6.90723,Porto,zamora
+ZA_PUESA_CAR_0001,SaltSilo,42.0571,-6.6268,Puebla de Sanabria,zamora
+ZA_PUESA_CAR_0002,SaltSilo,42.0488,-6.64566,Puebla de Sanabria,zamora
+ZA_TABAR_CAR_0001,SaltSilo,41.86472,-5.96472,Tábara,zamora
+ZA_VILPU_CAR_0001,SaltSilo,41.38777,-5.42056,Villabuena del puente,zamora
+ZA_ZAMOR_CAR_0001,SaltSilo,41.47156,-5.76679,Zamora,zamora

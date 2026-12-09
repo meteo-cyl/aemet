@@ -15,6 +15,19 @@ Rayos: [AEMET](https://www.aemet.es/es/eltiempo/observacion/rayos).
 Su [nota legal](https://www.aemet.es/es/nota_legal) permite reutilizar la información citando a AEMET.
 Los datos son los de AEMET sin validar, tal como los publica; aquí solo se reordenan.
 
+## Carreteras de la Junta de Castilla y León
+
+En la misma descarga de cada 10 minutos, las estaciones meteorológicas de carreteras de la Junta (silos de sal
+y sensores de hielo a pie de carretera, un registro cada 10 minutos): `datos/redes/carreteras.json`,
+`datos/series/carreteras.json` y las lecturas de los últimos 8 días en `datos/historial/carreteras_jcyl.json`
+(ver `scripts/descargar_carreteras_jcyl.py`). Las coordenadas salen del listado oficial de estaciones
+(`config/carreteras_jcyl_estaciones.csv`).
+
+**Fuente: © Junta de Castilla y León**, Datos Abiertos —
+[API de consulta de estaciones meteorológicas en carreteras](https://datosabiertos.jcyl.es/web/jcyl/set/es/ciencia-tecnologia/cosultas-estaciones-meteorologicas-carreteras/1285325194636),
+con licencia [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/deed.es). Datos sin validar, tal como los
+publica la Junta; aquí solo se reordenan y se calculan la máxima, la mínima y las lluvias acumuladas.
+
 ## Ensemble de AROME (PE-AROME)
 
 Cada hora mira si Météo-France ha sacado una pasada nueva del ensemble de AROME (25 miembros, 2,5 km, unas

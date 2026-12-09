@@ -1,6 +1,7 @@
-"""Funciones compartidas por la descarga de AEMET (copia recortada de las del visor).
+"""Funciones compartidas por las descargas de este repositorio (AEMET y carreteras de la Junta; copia recortada
+de las del visor).
 
-La descarga deja datos/redes/aemet.json:
+Cada descarga deja datos/redes/<red>.json:
 
 {
   "red": "aemet",
@@ -34,6 +35,7 @@ CAMPOS = [
     "phoy",                         # lluvia de hoy: desde las 00:00 hora peninsular
     "vv", "dv", "racha",
     "hr", "td",                     # humedad relativa (%) y punto de rocío (°C); al final: la web lee por nombre
+    "tc",                           # temperatura de la calzada (°C): solo las estaciones de carreteras
 ]
 
 USER_AGENT = "visor-meteo-cyl (proyecto personal sin animo de lucro)"
@@ -178,6 +180,20 @@ def escribir_json(ruta, datos):
     os.replace(tmp, ruta)
 
 
+def humedad_atascada(lecturas):
+    """¿Sensor de humedad parado? lecturas: [(t, hr)] de las últimas 24 h. Lo está si la humedad casi no
+    se mueve (3 puntos o menos) mientras la temperatura cambia 6 °C o más: con niebla cerrada la humedad
+    sí se queda quieta, pero entonces tampoco cambia la temperatura."""
+    hr = [h for _, h in lecturas if h is not None]
+    t = [x for x, _ in lecturas if x is not None]
+    return len(hr) >= 12 and len(t) >= 12 and max(hr) - min(hr) <= 3 and max(t) - min(t) >= 6
+
+
+def podar(obs, ahora, dias=8):
+    limite = ahora - timedelta(days=dias)
+    return {h: v for h, v in obs.items() if leer_iso(h) > limite}
+
+
 def escribir_red(red, nombre, fuente, estaciones):
     """estaciones: lista de dicts con las claves de CAMPOS."""
     datos = {
@@ -195,16 +211,17 @@ def escribir_red(red, nombre, fuente, estaciones):
 # ---------------------------------------------------------------- series para las gráficas
 
 SERIES_HORAS = 48
-SERIES_CAMPOS = ["t", "p", "vv", "racha", "dv"]   # p = lluvia caída desde la lectura anterior; dv = de dónde viene el viento (°)
+SERIES_CAMPOS = ["t", "p", "vv", "racha", "dv", "tc"]   # p = lluvia caída desde la lectura anterior; dv = de dónde viene el
+# viento (°); tc = temperatura de la calzada (solo carreteras: en las demás redes la fila acaba en dv)
 
 
 def escribir_series(red, series):
     """Guarda las últimas 48 h de cada estación para las gráficas del visor.
 
-    series: {id: {hora ISO UTC: {"t", "p", "vv", "racha", "dv"}}}. Se une con lo que ya había en
+    series: {id: {hora ISO UTC: {"t", "p", "vv", "racha", "dv", "tc"}}}. Se une con lo que ya había en
     datos/series/<red>.json (así una red que solo da 24 h llega a 48), se recorta a 48 h y se
-    escribe compacto: por estación, filas [minutos desde «base», t, p, vv, racha, dv]. Un fichero
-    anterior con menos campos (sin «dv», hasta el 8/12/2026) se aprovecha igual.
+    escribe compacto: por estación, filas [minutos desde «base», t, p, vv, racha, dv] y, si la hay, tc
+    al final. Un fichero anterior con menos campos (sin «dv», hasta el 8/12/2026) se aprovecha igual.
     """
     ruta = DATOS / "series" / f"{red}.json"
     ahora = ahora_utc()
@@ -233,6 +250,8 @@ def escribir_series(red, series):
             v = obs[h]
             fila = [redondear(v.get("t")), redondear(v.get("p"), 2), redondear(v.get("vv"), 0), redondear(v.get("racha"), 0),
                     redondear(v.get("dv"), 0)]
+            if v.get("tc") is not None:   # solo carreteras: en el resto la fila no crece
+                fila.append(redondear(v.get("tc")))
             if any(x is not None for x in fila):
                 filas.append([int((momento - base).total_seconds() // 60)] + fila)
         if filas:
