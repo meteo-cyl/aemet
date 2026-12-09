@@ -19,7 +19,8 @@
  *
  * Ficheros (en <AVISOS_DIR>, los baja y sube scripts/avisos_hosting.py del hosting del visor; nunca a este
  * repositorio público, y el registro no escribe ni sitios ni avisos):
- *   .avisos_config.json  {sha256(código): {activo, lugar, tormenta, rayos, nieve, noche, prueba}}  (lo escribe avisos.php)
+ *   .avisos_config.json  {sha256(código): {activo, lugares: [1 o 2 sitios], tormenta, rayos, nieve, noche, prueba}}
+ *                        (lo escribe avisos.php; los de antes tienen «lugar», uno solo)
  *   .avisos_estado.json  bot, enlaces (código -> chat), lo ya avisado y lo calculado por sitio
  *   sondeo.js            el del visor
  *
@@ -244,6 +245,8 @@ function sondeosDe(c, t) {
   if (m === 'ambos') return [['AROME', t.arome], ['ARPEGE', t.arpege]].filter(([, d]) => d);
   return t.arome ? [['AROME', t.arome]] : t.arpege ? [['ARPEGE (aquí no llega AROME)', t.arpege]] : [];
 }
+/* Los sitios de una persona: «lugares» (1 o 2) o, en lo guardado antes, «lugar». */
+const lugaresDe = c => (Array.isArray(c.lugares) && c.lugares.length ? c.lugares : [c.lugar]).filter(Boolean).slice(0, 2);
 const resumenConfig = c => [
   c.tormenta.on ? `⛈️ riesgo de tormenta desde ${NIVELES[c.tormenta.nivel]}, ${TXT_MODELO[c.tormenta.modelo || 'arome']}` : '',
   c.rayos.on ? `⚡ rayos previstos desde el tramo ${c.rayos.tramo} de 11` : '',
@@ -273,7 +276,7 @@ async function main() {
       if (inicio && inicio[1] && config[sha(inicio[1])]) {
         const k = sha(inicio[1]), c = config[k];
         estado.enlaces[k] = { chat, desde: new Date(ahora).toISOString() };
-        await mandar(chat, `✅ <b>Enlazado con el visor Meteo CyL</b>\nTe avisaré para <b>${esc(c.lugar.nombre)}</b> de:\n${resumenConfig(c)}\n` +
+        await mandar(chat, `✅ <b>Enlazado con el visor Meteo CyL</b>\nTe avisaré para <b>${lugaresDe(c).map(l => esc(l.nombre)).join('</b> y <b>')}</b> de:\n${resumenConfig(c)}\n` +
           'Lo cambias cuando quieras en el visor → «🔔 Avisos por Telegram». Para que deje de escribirte, «/parar».');
       } else if (/^\/(parar|stop)\b/.test(texto)) {
         for (const [k, e] of Object.entries(estado.enlaces)) if (e.chat === chat) delete estado.enlaces[k];
@@ -295,10 +298,20 @@ async function main() {
   for (const k of Object.keys(estado.personas)) if (!estado.enlaces[k]) delete estado.personas[k];
 
   // 3. Quién recibe algo y lo que hay que calcular.
+  // Cada persona, una vez por sitio (1 o 2): lo ya avisado se apunta por sitio, en personas[k].sitios[sitio].
   const pidePrueba = x => (x.c.prueba || 0) > (x.p.prueba || 0);
-  const quienes = Object.entries(estado.enlaces).map(([k, e]) => ({ k, chat: e.chat, c: config[k], p: (estado.personas[k] ||= {}) }))
-    .filter(x => x.c && (x.c.activo || pidePrueba(x)));
   const clave = l => `${l.lat.toFixed(3)},${l.lon.toFixed(3)}`;
+  const quienes = Object.entries(estado.enlaces).flatMap(([k, e]) => {
+    const c = config[k];
+    if (!c) return [];
+    const persona = (estado.personas[k] ||= {}), sitiosDe = (persona.sitios ||= {}), lugares = lugaresDe(c);
+    if (persona.tormenta || persona.rayos || persona.nieve || persona.prueba) {   // lo de antes (un solo sitio)
+      sitiosDe[clave(lugares[0])] ||= { tormenta: persona.tormenta, rayos: persona.rayos, nieve: persona.nieve, prueba: persona.prueba };
+      delete persona.tormenta; delete persona.rayos; delete persona.nieve; delete persona.prueba;
+    }
+    for (const s of Object.keys(sitiosDe)) if (!lugares.some(l => clave(l) === s)) delete sitiosDe[s];
+    return lugares.map(l => ({ k, chat: e.chat, c: { ...c, lugar: l }, p: (sitiosDe[clave(l)] ||= {}) }));
+  }).filter(x => x.c.activo || pidePrueba(x));
   const sitios = [...new Set(quienes.map(x => clave(x.c.lugar)))].slice(0, MAX_SITIOS);
   const fallos = [];
   let hr = null, pe = null;
@@ -403,8 +416,8 @@ async function main() {
   // 5. Si algo no se puede mirar 3 veces seguidas, se dice (una vez) a quien recibe avisos.
   estado.fallan = fallos.length ? (estado.fallan || 0) + 1 : 0;
   if (estado.fallan === 3) {
-    for (const x of quienes) {
-      try { await mandar(x.chat, `⚠️ No he podido mirar ${esc([...new Set(fallos)].join(' ni '))} las 3 últimas veces. Sigo intentándolo.`, true); mandados++; } catch { /* nada */ }
+    for (const chat of new Set(quienes.map(x => x.chat))) {
+      try { await mandar(chat, `⚠️ No he podido mirar ${esc([...new Set(fallos)].join(' ni '))} las 3 últimas veces. Sigo intentándolo.`, true); mandados++; } catch { /* nada */ }
     }
   }
   estado.mirado = new Date(ahora).toISOString();
