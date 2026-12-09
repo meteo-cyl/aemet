@@ -51,7 +51,8 @@ MIEMBROS = 25
 LAT0, LAT1, LON0, LON1, PASO = 40.0, 43.3, -7.1, -1.7, 0.1
 BLOQUE = 5
 HORAS_MIN = 48        # una pasada con menos horas que esto se da por incompleta (aún saliendo; enteras llegan a 51 h)
-HILOS = 2
+HILOS = 4             # Météo-France tarda en contestar (el 9/12, ~12 s cada una): con 2 no se llegaba al límite
+                      # de LIMITE y la descarga pasaba de la hora (se cortaba). LIMITE sigue mandando.
 LIMITE = 0.35         # peticiones por segundo como mucho: el cupo es POR MINUTO y más bajo que los 900 de la
                       # suscripción (lo pone un servidor interno de Météo-France). El 8/12, a 2 por segundo, la mitad
                       # dio «You have exceeded your quota… after <el minuto siguiente>», y a 45 por minuto salieron
