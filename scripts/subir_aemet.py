@@ -4,6 +4,7 @@
   datos/series/aemet.json  -> datos/series/aemet.json.gz.enc  (comprimido: con lo de cada 10 minutos pesa
                                                          unos 6 MB; así, como un quinto)
   datos/rayos.json         -> datos/rayos.json.enc          (si está: los rayos pueden fallar)
+  datos/rayos_eumetsat.json -> datos/rayos_eumetsat.json.enc (si está: rayos del satélite, con claves de EUMETSAT)
   datos/redes/carreteras.json, datos/series/carreteras.json  -> lo mismo con .enc (si están: las carreteras
                                                              de la Junta pueden fallar sin parar a AEMET)
 
@@ -42,7 +43,7 @@ import subir_ftp
 RAIZ = Path(__file__).resolve().parent.parent
 ITERACIONES = 310_000
 FICHEROS = ["datos/redes/aemet.json", "datos/series/aemet.json"]
-OPCIONALES = ["datos/rayos.json", "datos/redes/carreteras.json", "datos/series/carreteras.json"]
+OPCIONALES = ["datos/rayos.json", "datos/rayos_eumetsat.json", "datos/redes/carreteras.json", "datos/series/carreteras.json"]
 COMPRIMIDOS = {"datos/series/aemet.json"}   # se suben con gzip, como <fichero>.gz.enc (el visor los lee con gz)
 
 
