@@ -64,7 +64,13 @@ const leerJSON = (f, def) => { try { return JSON.parse(fs.readFileSync(f, 'utf8'
 async function bajar(url, binario = false) {
   if (url.startsWith('/')) return binario ? fs.readFileSync(url) : JSON.parse(fs.readFileSync(url, 'utf8'));
   const r = await fetch(url, { headers: { 'User-Agent': 'visor-meteo-cyl (proyecto personal sin animo de lucro)' } });
-  if (!r.ok) throw new Error(`HTTP ${r.status}`);
+  if (!r.ok) {
+    // Open-Meteo, fuera de la zona de un modelo (AROME al sur de ~38° N): 400 «No data is available for this location».
+    const motivo = (await r.json().catch(() => ({}))).reason || '';
+    const e = new Error(`HTTP ${r.status}`);
+    e.fuera = r.status === 400 && /no data is available/i.test(motivo);
+    throw e;
+  }
   return binario ? Buffer.from(await r.arrayBuffer()) : r.json();
 }
 
@@ -113,7 +119,17 @@ async function tormentaEn(lugar, cache, ahora, modelo) {
   });
   // AVISOS_OPENMETEO: un fichero con la respuesta, para probar sin gastar cupo de Open-Meteo.
   const fichero = process.env[`AVISOS_OPENMETEO_${modelo.toUpperCase()}`] || process.env.AVISOS_OPENMETEO;
-  const d = fichero ? leerJSON(fichero, null) : await bajar(`https://api.open-meteo.com/v1/forecast?${q}`);
+  let d;
+  try {
+    d = fichero ? leerJSON(fichero, null) : await bajar(`https://api.open-meteo.com/v1/forecast?${q}`);
+  } catch (e) {
+    if (!e.fuera) throw e;
+    d = null;
+  }
+  if (!d) {   // el modelo no llega aquí
+    cache[`tormenta_${modelo}`] = { mirado: ahora, dias: null };
+    return null;
+  }
   const h = d.hourly, desde = Math.floor(ahora / H) * 3600;   // como el visor: horas con dato, desde ahora
   const validas = h.time.map((_, i) => i).filter(i => h.temperature_2m[i] !== null && h.time[i] >= desde);
   const hh = {};
@@ -331,11 +347,14 @@ async function main() {
     const r = (calc[s] = {});
     const quieren = delSitio.filter(x => x.c.tormenta.on || pidePrueba(x)).map(x => x.c.tormenta.modelo || 'arome');
     if (quieren.length) {
-      try {
-        r.tormenta = {};
-        if (quieren.some(m => m !== 'arpege')) r.tormenta.arome = await tormentaEn(lugar, cache, ahora, 'arome');
-        if (quieren.some(m => m !== 'arome') || (!r.tormenta.arome && quieren.includes('arome'))) r.tormenta.arpege = await tormentaEn(lugar, cache, ahora, 'arpege');
-      } catch (e) { fallos.push(`el riesgo de tormenta (${e.message})`); }
+      // Cada modelo por su lado: si AROME no llega (o falla), se mira ARPEGE igualmente.
+      r.tormenta = {};
+      if (quieren.some(m => m !== 'arpege')) {
+        try { r.tormenta.arome = await tormentaEn(lugar, cache, ahora, 'arome'); } catch (e) { fallos.push(`el riesgo de tormenta con AROME (${e.message})`); }
+      }
+      if (quieren.some(m => m !== 'arome') || (!r.tormenta.arome && quieren.includes('arome'))) {
+        try { r.tormenta.arpege = await tormentaEn(lugar, cache, ahora, 'arpege'); } catch (e) { fallos.push(`el riesgo de tormenta con ARPEGE (${e.message})`); }
+      }
     }
     if (hr) r.rayos = hrayosEn(lugar, hr, ahora);
     const nieves = delSitio.filter(x => x.c.nieve.on || pidePrueba(x)).map(x => x.c.nieve.modelo || 'pearome');
