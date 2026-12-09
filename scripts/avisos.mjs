@@ -265,7 +265,14 @@ async function main() {
 
   // 1. El bot: su nombre (para el enlace del panel) y lo que le han escrito.
   if (!PRUEBA) {
-    estado.bot = (await telegram('getMe')).username;
+    const bot = (await telegram('getMe')).username;
+    // Bot nuevo (otra clave en TELEGRAM_TOKEN): sus mensajes van numerados desde cero y no puede escribir a quien no
+    // le ha dado a «Iniciar»; cada uno vuelve a pulsar «Enlazar con Telegram» en el panel (su configuración se queda).
+    if (estado.bot && estado.bot !== bot) {
+      console.log('Bot nuevo: se empiezan de cero los enlaces');
+      estado.offset = 0; estado.enlaces = {}; estado.personas = {};
+    }
+    estado.bot = bot;
     const nuevos = await telegram('getUpdates', { offset: (estado.offset || 0) + 1, timeout: 0, allowed_updates: ['message'] });
     for (const u of nuevos) {
       estado.offset = Math.max(estado.offset || 0, u.update_id);
