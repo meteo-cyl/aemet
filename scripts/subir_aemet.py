@@ -135,7 +135,7 @@ def main():
             raise
         except Exception as e:
             fallar("FTP: " + subir_ftp.explicar(e, host, puerto))
-    print(f"Subido al visor: {', '.join(subir) if len(subir) < 6 else f'{len(subir)} ficheros de {sys.argv[1]}'}")
+    print(f"Subido al visor: {', '.join(subir) if len(subir) < 6 else f'{len(subir)} ficheros' + (f' de {sys.argv[1]}' if len(sys.argv) > 1 else '')}")
 
 
 if __name__ == "__main__":
