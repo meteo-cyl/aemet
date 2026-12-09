@@ -25,7 +25,13 @@ segundo: algo más de una hora.
 
 Si la pasada más reciente ya está descargada (la de --anterior), no se hace nada.
 
+Lo bajado a medias (--parcial): cada GUARDAR_CADA peticiones se guarda en ese fichero lo que ya ha llegado. Si la
+descarga se corta (Météo-France sin cupo o caída, o se acaba el tiempo), la Action lo deja en la caché de GitHub y
+la siguiente vez, SI ES LA MISMA PASADA, solo pide lo que falta. Si ya hay una pasada más nueva, se tira y se
+empieza de cero con la nueva (no tiene sentido completar una vieja).
+
 Uso:  METEOFRANCE_CLAVE=... python3 scripts/descargar_pearome.py [--anterior <indice.json de la vez anterior>]
+                                                                  [--parcial <fichero .json.gz>]
 """
 import gzip
 import json
@@ -40,6 +46,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
 from datetime import datetime, timedelta, timezone
 
 import comun
@@ -60,6 +67,7 @@ LIMITE = 10 / 60      # (desde el 9/12, más despacio: 10 por minuto, bien por d
                       # dio «You have exceeded your quota… after <el minuto siguiente>», y a 45 por minuto salieron
                       # de media 21 (esperando al minuto siguiente): unas 21 por minuto, y si salta, se espera (pedir)
 ESPERA_429 = 45 * 60  # segundos seguidos de «sin cupo» (429) que se aguantan antes de rendirse (la Action dura hasta 180 min)
+GUARDAR_CADA = 20     # peticiones nuevas entre cada guardado de lo bajado a medias (--parcial)
 PASO_H = 6            # cada cuántas horas (la lluvia y la nieve, acumuladas en esas horas: cobertura _PT6H)
 VARIABLES = {
     # clave: (cobertura, sufijo de la pasada, altura, convertir, primera hora)
@@ -245,6 +253,7 @@ def main():
     anterior = None
     if "--anterior" in sys.argv:
         anterior = comun.leer_json(sys.argv[sys.argv.index("--anterior") + 1], {}).get("pasada")
+    parcial = Path(sys.argv[sys.argv.index("--parcial") + 1]) if "--parcial" in sys.argv else None
     cli = Cliente(clave)
     # La lista de pasadas (GetCapabilities): la del miembro 001, como en la prueba que funcionó; si no responde,
     # la de otros (todos tienen las mismas pasadas). El 8/12 la del 000 no respondía.
@@ -269,15 +278,36 @@ def main():
     filas, cols = round((LAT1 - LAT0) / PASO) + 1, round((LON1 - LON0) / PASO) + 1
     zona = [f"lat({LAT0 - 0.01:.2f},{LAT1 + 0.01:.2f})", f"long({LON0 - 0.01:.2f},{LON1 + 0.01:.2f})"]
 
-    # valores[variable][(fila, col)][miembro][hora] (enteros, ya convertidos)
-    valores = {k: {} for k in VARIABLES}
+    # hecho["t_3_12"] = [[fila, col, valor], …]: lo que ya ha llegado de cada petición (variable, miembro, hora)
+    hecho = {}
+    if parcial and parcial.exists():
+        try:
+            viejo = json.loads(gzip.decompress(parcial.read_bytes()))
+        except (OSError, ValueError):
+            viejo = {}
+        if viejo.get("pasada") == pasada:
+            hecho = viejo.get("hecho", {})
+            print(f"Lo bajado a medias de esta misma pasada: {len(hecho)} peticiones ya hechas; se sigue desde ahí")
+        else:
+            print(f"Lo bajado a medias era de otra pasada ({viejo.get('pasada')}): se empieza de cero con la {pasada}")
+
+    def guardar_parcial():
+        if parcial:
+            parcial.parent.mkdir(parents=True, exist_ok=True)
+            tmp = parcial.with_name(parcial.name + ".tmp")
+            tmp.write_bytes(gzip.compress(json.dumps({"pasada": pasada, "hecho": hecho}, separators=(",", ":")).encode(), 6))
+            tmp.replace(parcial)
+
     tareas = []
     for k, (cob, sufijo, altura, _conv, primera) in VARIABLES.items():
         segundos = set(tiempos[k])
         for h in range(primera, horas + 1, PASO_H):
             if h * 3600 in segundos:
                 tareas += [(k, m, h) for m in range(MIEMBROS)]
+    total = len(tareas)
+    tareas = [t for t in tareas if "{}_{}_{}".format(*t) not in hecho]
     fallos = []
+    nuevas = [0]
     cerrojo = threading.Lock()
 
     def una(tarea):
@@ -295,12 +325,14 @@ def main():
                 fallos.append(f"{k} m{m:02} +{h} h: {e}")
             return
         with cerrojo:
-            for p, v in puntos.items():
-                serie = valores[k].setdefault(p, [[None] * (horas + 1) for _ in range(MIEMBROS)])
-                serie[m][h] = round(conv(v))
+            hecho[f"{k}_{m}_{h}"] = [[fi, co, round(conv(v))] for (fi, co), v in puntos.items()]
+            nuevas[0] += 1
+            if nuevas[0] % GUARDAR_CADA == 0:
+                guardar_parcial()
 
     t0 = time.time()
-    print(f"{len(tareas)} peticiones ({MIEMBROS} miembros, {horas} h, {len(VARIABLES)} variables)…")
+    print(f"{len(tareas)} peticiones ({MIEMBROS} miembros, {horas} h, {len(VARIABLES)} variables"
+          + (f"; {total - len(tareas)} ya estaban" if total > len(tareas) else "") + ")…")
     with ThreadPoolExecutor(HILOS) as hilos:
         for i, _ in enumerate(hilos.map(una, tareas), 1):
             if i % 500 == 0:
@@ -308,8 +340,20 @@ def main():
     print(f"Hecho en {time.time() - t0:.0f} s: {len(fallos)} fallos")
     for f in fallos[:10]:
         print("  ", f)
-    if len(fallos) > 0.05 * len(tareas):
-        sys.exit("Demasiados fallos: no se guarda esta pasada (en el visor sigue la anterior).")
+    guardar_parcial()
+    if len(fallos) > 0.05 * total:
+        sys.exit(f"Demasiados fallos: no se guarda esta pasada (en el visor sigue la anterior). Lo que sí ha llegado "
+                 f"({len(hecho)} de {total}) queda guardado para la próxima vez, si es la misma pasada.")
+
+    # valores[variable][(fila, col)][miembro][hora] (enteros, ya convertidos)
+    valores = {k: {} for k in VARIABLES}
+    for clave_t, puntos in hecho.items():
+        k, m, h = clave_t.split("_")
+        m, h = int(m), int(h)
+        for fi, co, v in puntos:
+            serie = valores[k].setdefault((fi, co), [[None] * (horas + 1) for _ in range(MIEMBROS)])
+            if h <= horas:
+                serie[m][h] = v
     if not valores["t"]:
         sys.exit("Ningún punto de la rejilla en los datos: ¿ha cambiado la rejilla de AROME?")
 
@@ -343,6 +387,8 @@ def main():
     comun.escribir_json(SALIDA / "indice.json", indice)
     tam = sum(f.stat().st_size for f in SALIDA.glob("b_*.bin"))
     print(f"PE-AROME {comun.iso(inicio)}: {len(valores['t'])} puntos en {bloques} bloques ({tam / 1e6:.1f} MB)")
+    if parcial and parcial.exists():
+        parcial.unlink()   # ya está entera: no hace falta guardarla a medias
 
 
 if __name__ == "__main__":
