@@ -231,9 +231,19 @@ async function main() {
       `⚡ Rayos caídos a menos de ${RADIO_KM} km.\nLos de previsión llegan sin sonido de 23 a 8 h.` });
   }
   const pasos = [['tormenta', () => tormentas(estado, ahora, salida)], ['nieve', () => nieve(estado, ahora, salida)], ['rayos', () => rayos(estado, ahora, salida)]];
+  // Si un aviso no se puede mirar 3 veces seguidas, el bot lo dice (una vez, hasta que vuelva a ir bien).
+  const NOMBRES = { tormenta: 'el riesgo de tormenta', nieve: 'la nieve', rayos: 'los rayos' };
+  const fallan = estado.fallan ||= {};
   let fallos = 0;
   for (const [nombre, f] of pasos) {
-    try { await f(); } catch (err) { fallos++; console.log(`Aviso de ${nombre}: no se ha podido mirar (${err.message})`); }
+    try { await f(); fallan[nombre] = 0; } catch (err) {
+      fallos++;
+      console.log(`Aviso de ${nombre}: no se ha podido mirar (${err.message})`);
+      fallan[nombre] = (fallan[nombre] || 0) + 1;
+      if (fallan[nombre] === 3) {
+        salida.push({ tipo: 'fallo', silencio: true, texto: `⚠️ No he podido mirar ${NOMBRES[nombre]} las 3 últimas veces (${esc(err.message)}). Sigo intentándolo; te escribo si vuelve a fallar después de ir bien.` });
+      }
+    }
   }
   const noche = (hr => hr >= 23 || hr < 8)(horaDe(ahora));
   for (const m of salida) {
