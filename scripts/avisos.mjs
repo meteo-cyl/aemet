@@ -6,8 +6,10 @@
  *   ❄️ Nieve: probabilidad de 1 cm o más de nieve mañana con el ensemble de AROME (PE-AROME, los 25 escenarios de
  *      la rama «pearome» de este repositorio; lo mismo que «❄️ ≥1 cm» de la tabla por días del visor). Se mira en
  *      cada pasada nueva. Avisa si pasa del 50 % (una vez por día; otra si llega al 80 %).
- *   ⚡ Rayos caídos a menos de RADIO_KM km (los del satélite, EUMETSAT, y los de AEMET, ya descargados en datos/).
- *      Avisa al empezar a caer y, si siguen, como mucho una vez por hora.
+ *   ⚡ Rayos previstos por el HARMONIE-AROME de AEMET (rama «hrayos» de este repositorio; lo mismo que el
+ *      meteograma del visor): rayos/km² en 1 h y en 3 h, hoy (lo que queda) y mañana. AEMET pone en cada punto el
+ *      máximo de un cuadrado de 32,5 km alrededor. Se mira en cada pasada nueva (4 al día); avisa si hay alguno y
+ *      otra vez solo si ese día sube de tramo.
  *
  * Los avisos de previsión llegan sin sonido de 23 a 8 h. Lo ya avisado se guarda en datos/avisos.json (rama
  * «datos»). El registro de GitHub es público: aquí no se escribe ni el sitio ni el texto de los avisos.
@@ -27,7 +29,7 @@ const PRUEBA = process.argv.includes('--prueba');
 const ESTADO = process.env.AVISOS_ESTADO || 'datos/avisos.json';
 const SONDEO_JS = process.env.SONDEO_JS || '/tmp/sondeo.js';
 const PEAROME = 'https://raw.githubusercontent.com/meteo-cyl/aemet/pearome/datos/pearome';
-const RADIO_KM = 30;
+const HRAYOS = process.env.AVISOS_HRAYOS || 'https://raw.githubusercontent.com/meteo-cyl/aemet/hrayos/datos/hrayos';   // o una carpeta, para probar
 const UMBRAL_NIEVE = Number(process.env.AVISOS_UMBRAL_NIEVE ?? 50);   // % (cambiable solo para probar)
 const H = 3600e3;
 const TODOS = [1000, 950, 925, 900, 850, 800, 750, 700, 650, 600, 550, 500, 450, 400, 350, 300, 250, 200, 150, 100];
@@ -168,43 +170,64 @@ async function nieve(estado, ahora, salida) {
   }
 }
 
-/* ---------------------------------------------------------------- rayos caídos */
-function distancia(lat, lon) {
-  const R = 6371, rad = Math.PI / 180;
-  const dLat = (lat - LAT) * rad, dLon = (lon - LON) * rad;
-  const a = Math.sin(dLat / 2) ** 2 + Math.cos(LAT * rad) * Math.cos(lat * rad) * Math.sin(dLon / 2) ** 2;
-  const km = 2 * R * Math.asin(Math.sqrt(a));
-  const rumbo = (Math.atan2(dLon * Math.cos(LAT * rad), dLat) / rad + 360) % 360;
-  const hacia = ['norte', 'nordeste', 'este', 'sudeste', 'sur', 'suroeste', 'oeste', 'noroeste'][Math.round(rumbo / 45) % 8];
-  return { km, hacia };
-}
-
-function rayos(estado, ahora, salida) {
-  const e = estado.rayos ||= { visto: {}, avisado: 0 };
-  const halladas = [];
-  for (const [fichero, nombre] of [['datos/rayos_eumetsat.json', 'el satélite (EUMETSAT)'], ['datos/rayos.json', 'AEMET']]) {
-    let d;
-    try { d = JSON.parse(fs.readFileSync(fichero, 'utf8')); } catch { continue; }
-    if (!d.bloques || !d.bloques.length) continue;
-    const paso = (d.paso_min || 60) * 60e3;
-    const visto = e.visto[fichero] || '';
-    const nuevos = d.bloques.filter(b => b.inicio > visto && Date.parse(b.inicio) > ahora - 3 * H);
-    const cerca = [];
-    for (const b of nuevos) for (const [la, lo] of b.rayos) {
-      const x = distancia(la, lo);
-      if (x.km <= RADIO_KM) cerca.push({ ...x, t: Date.parse(b.inicio) });
-    }
-    e.visto[fichero] = d.bloques[d.bloques.length - 1].inicio;
-    if (cerca.length) {
-      const de = Math.min(...cerca.map(c => c.t)), a = Math.max(...cerca.map(c => c.t)) + paso;
-      const cerc = cerca.reduce((m, c) => (c.km < m.km ? c : m));
-      halladas.push(`${cerca.length} rayo${cerca.length === 1 ? '' : 's'} según ${nombre}, de ${hhmm(de)} a ${hhmm(a)}; el más cercano, a ${f0(cerc.km)} km al ${cerc.hacia}.`);
-    }
+/* ---------------------------------------------------------------- rayos previstos (HARMONIE-AROME de AEMET) */
+async function rayosPrevistos(estado, ahora, salida) {
+  const e = estado.hrayos ||= { pasada: null, avisado: {} };
+  const local = HRAYOS.startsWith('/');
+  const ind = local ? JSON.parse(fs.readFileSync(`${HRAYOS}/indice.json`, 'utf8')) : await json(`${HRAYOS}/indice.json`);
+  if (!PRUEBA && ind.pasada === e.pasada) return;
+  let bin;
+  if (local) bin = fs.readFileSync(`${HRAYOS}/rayos.bin`);
+  else {
+    const res = await fetch(`${HRAYOS}/rayos.bin`);
+    if (!res.ok) throw new Error(`rayos previstos: HTTP ${res.status}`);
+    bin = Buffer.from(await res.arrayBuffer());
   }
-  console.log(`Rayos cerca: ${halladas.length ? 'sí' : 'no'}`);
-  if (halladas.length && ahora - e.avisado >= 60 * 60e3) {
-    e.avisado = ahora;
-    salida.push({ tipo: 'rayos', silencio: false, texto: `⚡ <b>Rayos a menos de ${RADIO_KM} km de ${esc(NOMBRE)}</b>\n${halladas.join('\n')}` });
+  const b = JSON.parse(zlib.gunzipSync(bin).toString('utf8'));
+  if (b.pasada !== ind.pasada) return;   // a medio actualizar: la próxima vez
+  const R = b.rejilla, fi = Math.round((LAT - R.lat0) / R.paso), co = Math.round((LON - R.lon0) / R.paso);
+  if (fi < 0 || co < 0 || fi >= R.filas || co >= R.cols) throw new Error('rayos previstos: el sitio está fuera de la rejilla');
+  const q = fi * R.cols + co;
+  const tramo = r => { for (let i = 0; i < r.length; i += 3) if (q >= r[i] && q < r[i] + r[i + 1]) return r[i + 2]; return 0; };
+  const TR = ind.tramos || [];
+  const texto = k => (TR[k - 1][1] === null ? `más de ${String(TR[k - 1][0]).replace('.', ',')}` : `${String(TR[k - 1][0]).replace('.', ',')}–${String(TR[k - 1][1]).replace('.', ',')}`);
+  const hoy = dia(ahora), manana = diaSiguiente(hoy);
+  // Cada dato es lo de la hora (o las 3 h) que acaba en t; cuenta para el día en que empieza.
+  const porDia = per => {
+    const largo = per === 'h1' ? 1 : 3, out = { [hoy]: [], [manana]: [] };
+    b[per].t.forEach((t, i) => {
+      const empieza = (t - largo * 3600) * 1000;
+      if (t * 1000 <= ahora || !out[dia(empieza)]) return;
+      const k = tramo(b[per].r[i] || []);
+      if (k) out[dia(empieza)].push({ k, horas: Array.from({ length: largo }, (_, j) => horaDe(empieza + j * H)) });
+    });
+    return out;
+  };
+  const h1 = porDia('h1'), h3 = porDia('h3');
+  e.pasada = ind.pasada;
+  for (const k of Object.keys(e.avisado)) if (k < hoy) delete e.avisado[k];
+  const lineas = [];
+  let sube = false;
+  for (const [d, etiqueta] of [[hoy, 'Hoy'], [manana, 'Mañana']]) {
+    const partes = [];
+    let max = 0;
+    for (const [lista, nombre] of [[h1[d], 'en 1 h'], [h3[d], 'en 3 h']]) {
+      if (!lista.length) continue;
+      const kmax = Math.max(...lista.map(x => x.k));
+      max = Math.max(max, kmax);
+      partes.push(`${nombre}, hasta <b>${texto(kmax)}</b> rayos/km² (${tramos(lista.flatMap(x => x.horas).sort((a, z) => a - z).filter((h, i, a) => a.indexOf(h) === i))})`);
+    }
+    console.log(`Rayos previstos: ${etiqueta.toLowerCase()} tramo ${max}`);
+    if (!max) continue;
+    lineas.push(`<b>${etiqueta}, ${nombreDia(d)}:</b> ${partes.join('; ')}.`);
+    if (max > (e.avisado[d] || 0)) { sube = true; e.avisado[d] = max; }
+  }
+  if (sube) {
+    salida.push({
+      tipo: 'rayos', silencio: true,
+      texto: `⚡ <b>Rayos previstos en ${esc(NOMBRE)}</b> (HARMONIE-AROME de AEMET)\n${lineas.join('\n')}\n` +
+        `<i>Pasada de las ${hhmm(Date.parse(ind.pasada))} del ${nombreDia(dia(Date.parse(ind.pasada)))}. En cada punto, lo máximo de unos 30 km alrededor.</i>`,
+    });
   }
 }
 
@@ -228,11 +251,11 @@ async function main() {
     salida.push({ tipo: 'saludo', silencio: false, texto: `✅ <b>Avisos para ${esc(NOMBRE)} activados</b>\n` +
       '⛈️ Riesgo de tormenta del sondeo de AROME (hoy y mañana; se mira cada hora).\n' +
       `❄️ Nieve: si mañana hay más del ${UMBRAL_NIEVE} % de probabilidad de 1 cm o más (ensemble de AROME).\n` +
-      `⚡ Rayos caídos a menos de ${RADIO_KM} km.\nLos de previsión llegan sin sonido de 23 a 8 h.` });
+      '⚡ Rayos previstos por el HARMONIE-AROME de AEMET (hoy y mañana, en 1 h y en 3 h).\nDe 23 a 8 h llegan sin sonido.' });
   }
-  const pasos = [['tormenta', () => tormentas(estado, ahora, salida)], ['nieve', () => nieve(estado, ahora, salida)], ['rayos', () => rayos(estado, ahora, salida)]];
+  const pasos = [['tormenta', () => tormentas(estado, ahora, salida)], ['nieve', () => nieve(estado, ahora, salida)], ['rayos', () => rayosPrevistos(estado, ahora, salida)]];
   // Si un aviso no se puede mirar 3 veces seguidas, el bot lo dice (una vez, hasta que vuelva a ir bien).
-  const NOMBRES = { tormenta: 'el riesgo de tormenta', nieve: 'la nieve', rayos: 'los rayos' };
+  const NOMBRES = { tormenta: 'el riesgo de tormenta', nieve: 'la nieve', rayos: 'los rayos previstos' };
   const fallan = estado.fallan ||= {};
   let fallos = 0;
   for (const [nombre, f] of pasos) {

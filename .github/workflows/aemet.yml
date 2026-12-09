@@ -86,7 +86,7 @@ jobs:
         run: python3 scripts/descargar_carreteras_jcyl.py
 
       # Avisos por Telegram para un sitio (scripts/avisos.mjs): riesgo de tormenta del sondeo de AROME (hoy y mañana),
-      # nieve de mañana con el PE-AROME y rayos caídos cerca. Solo con los secretos TELEGRAM_TOKEN, TELEGRAM_CHAT_ID y
+      # nieve de mañana con el PE-AROME y rayos previstos por HARMONIE. Solo con los secretos TELEGRAM_TOKEN, TELEGRAM_CHAT_ID y
       # AVISOS_LUGAR. El registro es público: no escribe ni el sitio ni los avisos.
       - name: Avisos por Telegram
         continue-on-error: true
