@@ -321,7 +321,17 @@ async function main() {
     const nieves = delSitio.filter(x => x.c.nieve.on || pidePrueba(x)).map(x => x.c.nieve.modelo || 'pearome');
     if (nieves.length) {
       r.nieve = {};
-      if (pe && nieves.some(m => m !== 'ecmwf')) { try { r.nieve.pearome = await nieveEn(lugar, pe, ahora); } catch (e) { r.nieve.pearome = null; } }
+      // PE-AROME «fallado»: no se descarga, su última pasada tiene más de 18 h (sale cada 6 h: se han perdido 2 o más),
+      // el sitio queda fuera de su zona o no cubre 20 h de mañana. Entonces va el ECMWF ENS y el aviso dice por qué.
+      if (nieves.some(m => m !== 'ecmwf')) {
+        const edad = pe ? (ahora - Date.parse(pe.ind.pasada)) / H : null;
+        if (!pe) r.nieve.motivo = 'no se ha podido descargar';
+        else if (edad > 18) r.nieve.motivo = `no está al día (su última pasada es de ${nombreDia(dia(Date.parse(pe.ind.pasada))).toLowerCase()} a las ${hhmm(Date.parse(pe.ind.pasada))})`;
+        else {
+          try { r.nieve.pearome = await nieveEn(lugar, pe, ahora); } catch (e) { r.nieve.pearome = null; }
+          if (!r.nieve.pearome) r.nieve.motivo = 'no cubre este sitio o aún no llega a todo mañana';
+        }
+      }
       const ids = new Set(nieves.flatMap(m => ENS_DE[m]).filter(id => id !== 'pearome'));
       if (nieves.includes('pearome') && !r.nieve.pearome) ids.add('ecmwf');   // el respaldo del PE-AROME
       for (const id of ids) {
@@ -367,7 +377,7 @@ async function main() {
       const prob = Math.max(...textos.map(t => t.prob)), d = nieves[0][1].dia, antes = p.nieve[d] || 0;
       if (prob >= c.nieve.prob && (!antes || (antes < 80 && prob >= 80))) {
         p.nieve[d] = prob;
-        const respaldo = (c.nieve.modelo || 'pearome') === 'pearome' && nieves[0][0] === 'ecmwf' ? '\n<i>El PE-AROME no está o no llega aquí: va con el ECMWF ENS.</i>' : '';
+        const respaldo = r.nieve.motivo && (c.nieve.modelo || 'pearome') !== 'ecmwf' ? `\n<i>El PE-AROME ${r.nieve.motivo}${(c.nieve.modelo || 'pearome') === 'pearome' ? ': va con el ECMWF ENS' : ''}.</i>` : '';
         msjs.push(`❄️ <b>Nieve en ${lugar} mañana, ${nombreDia(d)}</b>\n${textos.map(t => t.texto).join('\n')}${respaldo}`);
       }
     }
@@ -379,6 +389,7 @@ async function main() {
         (sondeos.length ? sondeos.map(([n, t]) => `⛈️ <b>${n}</b>: ${dias.map(([d, e]) => lineaTormenta(d, e, t[d])).join(' ')}\n`).join('') : '⛈️ Tormenta: no se ha podido mirar.\n') +
         (ry ? `⚡ ${dias.map(([d, e]) => lineaRayos(d, e, ry[d], hr.ind)).join(' ')}\n` : '⚡ Rayos previstos: no hay para este sitio (o no se han podido mirar).\n') +
         (nieves.length ? nieves.map(([id, n]) => `❄️ Mañana: ${textoNieve(n, c.nieve.cm, ENS[id]).texto}\n`).join('') : '❄️ Nieve: no se ha podido mirar (o los ensembles aún no llegan a mañana).\n') +
+        (r.nieve?.motivo && c.nieve.modelo !== 'ecmwf' ? `<i>El PE-AROME ${r.nieve.motivo}.</i>\n` : '') +
         `Tus avisos:\n${c.activo ? resumenConfig(c) : '⏸️ en pausa'}`);
     }
     for (const t of msjs) {
