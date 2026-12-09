@@ -1,8 +1,9 @@
 /* Avisos por Telegram, cada persona con lo que elige en el panel «🔔 Avisos» del visor (sitio, qué avisos y umbrales):
  *
- *   ⛈️ Tormentas: el «tipo de peligro» del sondeo de AROME (Open-Meteo), hora a hora, con las mismas reglas que el
- *      visor (su js/sondeo.js: TSTM, 1/5 MRGL, 2/5 SLGT, 3/5 ENH, 4/5 MDT), hoy (lo que queda) y mañana. Cada sitio
- *      se mira una vez por hora.
+ *   ⛈️ Tormentas: el «tipo de peligro» del sondeo de AROME o de ARPEGE (Open-Meteo), hora a hora, con las mismas
+ *      reglas que el visor (su js/sondeo.js: TSTM, 1/5 MRGL, 2/5 SLGT, 3/5 ENH, 4/5 MDT), hoy (lo que queda) y
+ *      mañana. Cada uno elige: AROME (y ARPEGE donde AROME no llega), solo ARPEGE, o los dos (cuenta el peor). Cada
+ *      sitio y modelo se mira una vez por hora.
  *   ⚡ Rayos previstos por el HARMONIE-AROME de AEMET (rama «hrayos»; lo mismo que el meteograma del visor):
  *      rayos/km² en 1 h y en 3 h, hoy y mañana, en los 11 tramos de AEMET.
  *   ❄️ Nieve mañana con el ensemble de AROME (PE-AROME, rama «pearome»; solo Castilla y León): la parte de los 25
@@ -38,6 +39,7 @@ const H = 3600e3;
 const TODOS = [1000, 950, 925, 900, 850, 800, 750, 700, 650, 600, 550, 500, 450, 400, 350, 300, 250, 200, 150, 100];
 const SUPERFICIE = ['temperature_2m', 'dew_point_2m', 'relative_humidity_2m', 'precipitation', 'snowfall', 'cloud_cover_low', 'cloud_cover_mid',
   'cloud_cover_high', 'wind_speed_10m', 'wind_direction_10m', 'wind_gusts_10m', 'pressure_msl', 'surface_pressure', 'cape'];
+const MODELOS = { arome: ['AROME', 'meteofrance_arome_france'], arpege: ['ARPEGE', 'meteofrance_arpege_europe'] };
 const NIVELES = ['', 'TSTM (tormentas no severas)', '1/5 MRGL (riesgo marginal)', '2/5 SLGT (riesgo leve)', '3/5 ENH (riesgo aumentado)', '4/5 MDT (riesgo moderado)'];
 
 const TZ = 'Europe/Madrid';
@@ -92,21 +94,28 @@ function cargarSondeo() {
   return (Sondeo = ctx.Sondeo);
 }
 
-/* Tormenta en un sitio, hoy y mañana: {fecha: {max, horas, cape}}; se guarda y se rehace como mucho cada hora. */
-async function tormentaEn(lugar, cache, ahora) {
-  if (cache.tormenta && ahora - cache.tormenta.mirado < 55 * 60e3 && !PRUEBA) return cache.tormenta.dias;
+/* Tormenta en un sitio con un modelo (arome o arpege), hoy y mañana: {fecha: {max, horas, cape}}, o null si el modelo
+ * no llega ahí (AROME solo cubre el norte de la Península). Se guarda y se rehace como mucho cada hora. */
+async function tormentaEn(lugar, cache, ahora, modelo) {
+  const guardado = cache[`tormenta_${modelo}`];
+  if (guardado && ahora - guardado.mirado < 55 * 60e3 && !PRUEBA) return guardado.dias;
   const S = cargarSondeo();
   const niveles = TODOS.flatMap(p => ['temperature', 'dew_point', 'wind_speed', 'wind_direction', 'geopotential_height'].map(v => `${v}_${p}hPa`));
   const q = new URLSearchParams({
-    latitude: lugar.lat, longitude: lugar.lon, models: 'meteofrance_arome_france', hourly: [...SUPERFICIE, ...niveles].join(','),
+    latitude: lugar.lat, longitude: lugar.lon, models: MODELOS[modelo][1], hourly: [...SUPERFICIE, ...niveles].join(','),
     timeformat: 'unixtime', forecast_hours: 60, past_hours: 0,
   });
   // AVISOS_OPENMETEO: un fichero con la respuesta, para probar sin gastar cupo de Open-Meteo.
-  const d = process.env.AVISOS_OPENMETEO ? leerJSON(process.env.AVISOS_OPENMETEO, null) : await bajar(`https://api.open-meteo.com/v1/forecast?${q}`);
+  const fichero = process.env[`AVISOS_OPENMETEO_${modelo.toUpperCase()}`] || process.env.AVISOS_OPENMETEO;
+  const d = fichero ? leerJSON(fichero, null) : await bajar(`https://api.open-meteo.com/v1/forecast?${q}`);
   const h = d.hourly, desde = Math.floor(ahora / H) * 3600;   // como el visor: horas con dato, desde ahora
   const validas = h.time.map((_, i) => i).filter(i => h.temperature_2m[i] !== null && h.time[i] >= desde);
   const hh = {};
   for (const k of Object.keys(h)) hh[k] = validas.map(i => (h[k] ? h[k][i] : null));
+  if (!validas.length || validas.every(i => h.temperature_850hPa?.[i] == null)) {   // el modelo no llega aquí
+    cache[`tormenta_${modelo}`] = { mirado: ahora, dias: null };
+    return null;
+  }
   const hoy = dia(ahora), dias = { [hoy]: { max: 0, horas: [], cape: 0 }, [diaSiguiente(hoy)]: { max: 0, horas: [], cape: 0 } };
   hh.time.forEach((s, i) => {
     const x = dias[dia(s * 1000)];
@@ -118,7 +127,7 @@ async function tormentaEn(lugar, cache, ahora) {
     if (n > x.max) { x.max = n; x.horas = [hr]; } else if (n && n === x.max) x.horas.push(hr);
     x.cape = Math.max(x.cape, Math.round(ind.mu.cape || 0));
   });
-  cache.tormenta = { mirado: ahora, dias };
+  cache[`tormenta_${modelo}`] = { mirado: ahora, dias };
   return dias;
 }
 
@@ -177,8 +186,8 @@ async function nieveEn(lugar, pe, ahora) {
 }
 
 /* ---------------------------------------------------------------- textos */
-function lineaTormenta(d, etiqueta, x) {
-  return `<b>${etiqueta}, ${nombreDia(d)}:</b> ${x.max ? `${NIVELES[x.max]}, ${tramos(x.horas)}${x.cape >= 50 ? `; CAPE hasta ${f0(x.cape)} J/kg` : ''}` : 'sin riesgo'}.`;
+function lineaTormenta(d, etiqueta, x, modelo = '') {
+  return `${modelo ? `<b>${modelo}</b> · ` : ''}<b>${etiqueta}, ${nombreDia(d)}:</b> ${x.max ? `${NIVELES[x.max]}, ${tramos(x.horas)}${x.cape >= 50 ? `; CAPE hasta ${f0(x.cape)} J/kg` : ''}` : 'sin riesgo'}.`;
 }
 function lineaRayos(d, etiqueta, x, ind) {
   const partes = [['en 1 h', x.h1], ['en 3 h', x.h3]].filter(([, y]) => y.k)
@@ -191,8 +200,17 @@ function textoNieve(n, cm) {
   return { prob, texto: `Probabilidad de ${cm} cm o más: <b>${f0(prob)} %</b> (${si} de ${n.vals.length} escenarios del ensemble de AROME). ` +
     `Lo normal: ${f1(orden[Math.floor(orden.length / 2)])} cm; el escenario que más, ${f0(orden[orden.length - 1])} cm.` };
 }
+const TXT_MODELO = { arome: 'con AROME (y ARPEGE donde no llega)', arpege: 'con ARPEGE', ambos: 'con AROME y ARPEGE (el peor de los dos)' };
+/* Los sondeos que valen para una persona: [[nombre, días], …] según lo que eligió y lo que hay en su sitio. */
+function sondeosDe(c, t) {
+  if (!t) return [];
+  const m = c.tormenta.modelo || 'arome';
+  if (m === 'arpege') return t.arpege ? [['ARPEGE', t.arpege]] : [];
+  if (m === 'ambos') return [['AROME', t.arome], ['ARPEGE', t.arpege]].filter(([, d]) => d);
+  return t.arome ? [['AROME', t.arome]] : t.arpege ? [['ARPEGE (aquí no llega AROME)', t.arpege]] : [];
+}
 const resumenConfig = c => [
-  c.tormenta.on ? `⛈️ riesgo de tormenta desde ${NIVELES[c.tormenta.nivel]}` : '',
+  c.tormenta.on ? `⛈️ riesgo de tormenta desde ${NIVELES[c.tormenta.nivel]}, ${TXT_MODELO[c.tormenta.modelo || 'arome']}` : '',
   c.rayos.on ? `⚡ rayos previstos desde el tramo ${c.rayos.tramo} de 11` : '',
   c.nieve.on ? `❄️ nieve mañana: ${c.nieve.prob} % o más de ${c.nieve.cm} cm` : '',
 ].filter(Boolean).join('\n') || '(ningún aviso encendido)';
@@ -256,8 +274,13 @@ async function main() {
     const delSitio = quienes.filter(x => clave(x.c.lugar) === s), lugar = delSitio[0].c.lugar;
     const cache = (estado.sitios[s] ||= {});
     const r = (calc[s] = {});
-    if (delSitio.some(x => x.c.tormenta.on || pidePrueba(x))) {
-      try { r.tormenta = await tormentaEn(lugar, cache, ahora); } catch (e) { fallos.push(`el riesgo de tormenta (${e.message})`); }
+    const quieren = delSitio.filter(x => x.c.tormenta.on || pidePrueba(x)).map(x => x.c.tormenta.modelo || 'arome');
+    if (quieren.length) {
+      try {
+        r.tormenta = {};
+        if (quieren.some(m => m !== 'arpege')) r.tormenta.arome = await tormentaEn(lugar, cache, ahora, 'arome');
+        if (quieren.some(m => m !== 'arome') || (!r.tormenta.arome && quieren.includes('arome'))) r.tormenta.arpege = await tormentaEn(lugar, cache, ahora, 'arpege');
+      } catch (e) { fallos.push(`el riesgo de tormenta (${e.message})`); }
     }
     if (hr) r.rayos = hrayosEn(lugar, hr, ahora);
     if (pe) { try { r.nieve = await nieveEn(lugar, pe, ahora); } catch (e) { fallos.push(`la nieve (${e.message})`); } }
@@ -271,13 +294,16 @@ async function main() {
     for (const a of [p.tormenta, p.rayos, p.nieve]) for (const d of Object.keys(a)) if (d < hoy) delete a[d];
     const msjs = [];
     const dias = [[hoy, 'Hoy'], [manana, 'Mañana']];
-    if (c.activo && c.tormenta.on && r.tormenta) {
-      const llega = d => r.tormenta[d] && r.tormenta[d].max >= c.tormenta.nivel;
-      const sube = dias.filter(([d]) => llega(d) && r.tormenta[d].max > (p.tormenta[d] || 0));
+    const sondeos = sondeosDe(c, r.tormenta);
+    if (c.activo && c.tormenta.on && sondeos.length) {
+      const peor = d => Math.max(0, ...sondeos.map(([, t]) => (t[d] ? t[d].max : 0)));
+      const sube = dias.filter(([d]) => peor(d) >= c.tormenta.nivel && peor(d) > (p.tormenta[d] || 0));
       if (sube.length) {
-        for (const [d] of sube) p.tormenta[d] = r.tormenta[d].max;
-        msjs.push(`⛈️ <b>Riesgo de tormenta en ${lugar}</b> (sondeo de AROME)\n` +
-          dias.filter(([d]) => llega(d)).map(([d, e]) => lineaTormenta(d, e, r.tormenta[d])).join('\n') +
+        for (const [d] of sube) p.tormenta[d] = peor(d);
+        const conNombre = sondeos.length > 1 || sondeos[0][0] !== 'AROME';
+        msjs.push(`⛈️ <b>Riesgo de tormenta en ${lugar}</b> (sondeo de ${sondeos.map(([n]) => n.split(' ')[0]).join(' y ')})\n` +
+          sondeos.flatMap(([n, t]) => dias.filter(([d]) => t[d] && t[d].max >= c.tormenta.nivel)
+            .map(([d, e]) => lineaTormenta(d, e, t[d], conNombre ? n : ''))).join('\n') +
           '\n<i>Reglas automáticas del visor sobre el sondeo previsto: orientativo, no es un aviso oficial.</i>');
       }
     }
@@ -301,9 +327,9 @@ async function main() {
     // «Mandarme una prueba» del panel: cómo está ahora todo, pase o no de los umbrales.
     if (pidePrueba(x)) {
       p.prueba = c.prueba;
-      const t = r.tormenta, ry = r.rayos;
+      const ry = r.rayos;
       msjs.push(`🔔 <b>Prueba: los avisos funcionan</b> (${lugar})\nAhora mismo:\n` +
-        (t ? `⛈️ ${dias.map(([d, e]) => lineaTormenta(d, e, t[d])).join(' ')}\n` : '⛈️ Tormenta: no se ha podido mirar.\n') +
+        (sondeos.length ? sondeos.map(([n, t]) => `⛈️ <b>${n}</b>: ${dias.map(([d, e]) => lineaTormenta(d, e, t[d])).join(' ')}\n`).join('') : '⛈️ Tormenta: no se ha podido mirar.\n') +
         (ry ? `⚡ ${dias.map(([d, e]) => lineaRayos(d, e, ry[d], hr.ind)).join(' ')}\n` : '⚡ Rayos previstos: no hay para este sitio (o no se han podido mirar).\n') +
         (r.nieve ? `❄️ Mañana: ${textoNieve(r.nieve, c.nieve.cm).texto}\n` : '❄️ Nieve: el ensemble de AROME solo cubre Castilla y León (o aún no llega a mañana).\n') +
         `Tus avisos:\n${c.activo ? resumenConfig(c) : '⏸️ en pausa'}`);
