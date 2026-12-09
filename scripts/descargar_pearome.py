@@ -57,6 +57,7 @@ LIMITE = 0.35         # peticiones por segundo como mucho: el cupo es POR MINUTO
                       # suscripción (lo pone un servidor interno de Météo-France). El 8/12, a 2 por segundo, la mitad
                       # dio «You have exceeded your quota… after <el minuto siguiente>», y a 45 por minuto salieron
                       # de media 21 (esperando al minuto siguiente): unas 21 por minuto, y si salta, se espera (pedir)
+ESPERA_429 = 30 * 60  # segundos seguidos de «sin cupo» (429) que se aguantan antes de rendirse (la Action dura hasta 150 min)
 PASO_H = 6            # cada cuántas horas (la lluvia y la nieve, acumuladas en esas horas: cobertura _PT6H)
 VARIABLES = {
     # clave: (cobertura, sufijo de la pasada, altura, convertir, primera hora)
@@ -75,6 +76,7 @@ class Cliente:
         self.cerrojo = threading.Lock()
         self.turno = threading.Lock()
         self.siguiente = 0.0
+        self.avisado = 0.0
 
     def renovar(self, viejo=None):
         with self.cerrojo:
@@ -96,12 +98,23 @@ class Cliente:
                 time.sleep(self.siguiente - ahora)
             self.siguiente = max(ahora, self.siguiente) + 1 / LIMITE
 
+    def frenar(self, segundos):
+        """Que esperen TODOS los hilos (Météo-France ha dicho «sin cupo»): nadie pide nada antes de esa hora."""
+        with self.turno:
+            self.siguiente = max(self.siguiente, time.monotonic() + segundos)
+
     def pedir(self, url):
-        """Bytes de la respuesta, o None si no existe (404). Reintenta los fallos pasajeros."""
+        """Bytes de la respuesta, o None si no existe (404). Reintenta los fallos pasajeros.
+
+        «Sin cupo» (429) no gasta intentos: se espera a la hora que dice Météo-France (el minuto siguiente) y se
+        vuelve a probar, todos los hilos a la vez, hasta ESPERA_429 seguidos. El 9/12 (02:50 y 13:50 UTC) nos dijo
+        «sin cupo» 5 minutos seguidos nada más empezar, con muy pocas peticiones, y con 5 intentos se rendía."""
         if not self.token:
             self.renovar()
         ultimo = "?"
-        for intento in range(5):
+        intento = 0
+        bloqueado = None   # desde cuándo (monotonic) dura el «sin cupo»
+        while intento < 5:
             self.esperar_turno()
             token = self.token
             req = urllib.request.Request(url, headers={"Authorization": "Bearer " + token, "User-Agent": comun.USER_AGENT})
@@ -111,25 +124,31 @@ class Cliente:
             except urllib.error.HTTPError as e:
                 if e.code == 401:
                     self.renovar(token)
+                    ultimo = "401 (token)"
                 elif e.code == 404:
                     return None
                 elif e.code == 429:
                     cuerpo = e.read()[:1500].decode("utf-8", "replace")
                     ultimo = f"429 (demasiadas peticiones): {cuerpo[cuerpo.find('You have'):][:400] if 'You have' in cuerpo else cuerpo[:400]}"
-                    if "900804" in cuerpo:   # cupo del minuto agotado: se espera al minuto siguiente
-                        time.sleep(61 - time.time() % 60)
-                        continue
-                    time.sleep(5 + 5 * intento)
+                    ahora = time.monotonic()
+                    if bloqueado is None:
+                        bloqueado = ahora
+                    if ahora - bloqueado > ESPERA_429:
+                        break
+                    if ahora - bloqueado >= 120 and ahora - self.avisado >= 300:   # solo los bloqueos largos, y poco
+                        self.avisado = ahora
+                        print(f"  Météo-France: sin cupo desde hace {int(ahora - bloqueado) // 60} min; se sigue esperando", flush=True)
+                    self.frenar(61 - time.time() % 60 + 1)   # al minuto siguiente (y un segundo de margen)
+                    continue                                   # no gasta intento
                 elif e.code < 500:
                     raise RuntimeError(f"la API respondió {e.code}: {e.read()[:200]!r}") from None
                 else:
                     ultimo = f"{e.code} {e.read()[:200]!r}"
                     time.sleep(2 + 3 * intento)
-                if e.code == 401:
-                    ultimo = "401 (token)"
             except (urllib.error.URLError, TimeoutError, ConnectionError) as e:
                 ultimo = f"{type(e).__name__}: {e}"
                 time.sleep(2 + 3 * intento)
+            intento += 1
         raise RuntimeError(f"la API no responde ({ultimo}): {url.split('?')[0]}")
 
 
