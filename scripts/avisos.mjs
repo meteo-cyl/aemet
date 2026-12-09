@@ -1,45 +1,44 @@
-/* Avisos por Telegram para un sitio (el del secreto AVISOS_LUGAR: «nombre;latitud;longitud»):
+/* Avisos por Telegram, cada persona con lo que elige en el panel «🔔 Avisos» del visor (sitio, qué avisos y umbrales):
  *
  *   ⛈️ Tormentas: el «tipo de peligro» del sondeo de AROME (Open-Meteo), hora a hora, con las mismas reglas que el
- *      visor (js/sondeo.js: TSTM, 1/5 MRGL, 2/5 SLGT, 3/5 ENH, 4/5 MDT). Se mira una vez por hora. Avisa si hoy (lo
- *      que queda) o mañana hay algún nivel, y otra vez solo si ese día sube de nivel.
- *   ❄️ Nieve: probabilidad de 1 cm o más de nieve mañana con el ensemble de AROME (PE-AROME, los 25 escenarios de
- *      la rama «pearome» de este repositorio; lo mismo que «❄️ ≥1 cm» de la tabla por días del visor). Se mira en
- *      cada pasada nueva. Avisa si pasa del 50 % (una vez por día; otra si llega al 80 %).
- *   ⚡ Rayos previstos por el HARMONIE-AROME de AEMET (rama «hrayos» de este repositorio; lo mismo que el
- *      meteograma del visor): rayos/km² en 1 h y en 3 h, hoy (lo que queda) y mañana. AEMET pone en cada punto el
- *      máximo de un cuadrado de 32,5 km alrededor. Se mira en cada pasada nueva (4 al día); avisa si hay alguno y
- *      otra vez solo si ese día sube de tramo.
+ *      visor (su js/sondeo.js: TSTM, 1/5 MRGL, 2/5 SLGT, 3/5 ENH, 4/5 MDT), hoy (lo que queda) y mañana. Cada sitio
+ *      se mira una vez por hora.
+ *   ⚡ Rayos previstos por el HARMONIE-AROME de AEMET (rama «hrayos»; lo mismo que el meteograma del visor):
+ *      rayos/km² en 1 h y en 3 h, hoy y mañana, en los 11 tramos de AEMET.
+ *   ❄️ Nieve mañana con el ensemble de AROME (PE-AROME, rama «pearome»; solo Castilla y León): la parte de los 25
+ *      escenarios que dan la nieve elegida (1 cm o más…), como «❄️ ≥1 cm» de la tabla por días del visor.
  *
- * Los avisos de previsión llegan sin sonido de 23 a 8 h. Lo ya avisado se guarda en datos/avisos.json (rama
- * «datos»). El registro de GitHub es público: aquí no se escribe ni el sitio ni el texto de los avisos.
+ * Avisa la primera vez que un día llega al umbral de esa persona y otra vez solo si ese día empeora (nieve: otra
+ * si llega al 80 %). Con «silencio de noche», de 23 a 8 h llegan sin sonido.
  *
- * Secretos: TELEGRAM_TOKEN (el del bot, de @BotFather), TELEGRAM_CHAT_ID (tu número de Telegram) y AVISOS_LUGAR.
- * Para el sondeo hace falta el js/sondeo.js del visor: lo baja y descifra scripts/sondeo_del_visor.py.
+ * Enlazar: el panel abre t.me/<bot>?start=<código de esa persona>; al pulsar «Iniciar», el bot recibe
+ * «/start <código>» y aquí (getUpdates) se apunta su chat. «/parar» lo desenlaza.
  *
- * Uso:  node scripts/avisos.mjs            (manda los avisos)
- *       node scripts/avisos.mjs --prueba   (los escribe en pantalla, no manda nada ni guarda lo avisado)
+ * Ficheros (en <AVISOS_DIR>, los baja y sube scripts/avisos_hosting.py del hosting del visor; nunca a este
+ * repositorio público, y el registro no escribe ni sitios ni avisos):
+ *   .avisos_config.json  {sha256(código): {activo, lugar, tormenta, rayos, nieve, noche, prueba}}  (lo escribe avisos.php)
+ *   .avisos_estado.json  bot, enlaces (código -> chat), lo ya avisado y lo calculado por sitio
+ *   sondeo.js            el del visor
+ *
+ * Secreto: TELEGRAM_TOKEN (el del bot, de @BotFather).
+ * Uso:  node scripts/avisos.mjs [--prueba]   (--prueba: escribe los mensajes en pantalla y no manda ni guarda nada)
  */
 import fs from 'node:fs';
 import vm from 'node:vm';
 import zlib from 'node:zlib';
-import { execFileSync } from 'node:child_process';
+import crypto from 'node:crypto';
 
 const PRUEBA = process.argv.includes('--prueba');
-const ESTADO = process.env.AVISOS_ESTADO || 'datos/avisos.json';
-const SONDEO_JS = process.env.SONDEO_JS || '/tmp/sondeo.js';
-const PEAROME = 'https://raw.githubusercontent.com/meteo-cyl/aemet/pearome/datos/pearome';
+const DIR = process.env.AVISOS_DIR || '/tmp/avisos';
+const TOKEN = process.env.TELEGRAM_TOKEN || '';
+const PEAROME = process.env.AVISOS_PEAROME || 'https://raw.githubusercontent.com/meteo-cyl/aemet/pearome/datos/pearome';
 const HRAYOS = process.env.AVISOS_HRAYOS || 'https://raw.githubusercontent.com/meteo-cyl/aemet/hrayos/datos/hrayos';   // o una carpeta, para probar
-const UMBRAL_NIEVE = Number(process.env.AVISOS_UMBRAL_NIEVE ?? 50);   // % (cambiable solo para probar)
+const MAX_SITIOS = 15;   // sitios distintos que se miran (Open-Meteo, una vez por hora cada uno)
 const H = 3600e3;
 const TODOS = [1000, 950, 925, 900, 850, 800, 750, 700, 650, 600, 550, 500, 450, 400, 350, 300, 250, 200, 150, 100];
 const SUPERFICIE = ['temperature_2m', 'dew_point_2m', 'relative_humidity_2m', 'precipitation', 'snowfall', 'cloud_cover_low', 'cloud_cover_mid',
   'cloud_cover_high', 'wind_speed_10m', 'wind_direction_10m', 'wind_gusts_10m', 'pressure_msl', 'surface_pressure', 'cape'];
-
-const [NOMBRE, LAT, LON] = (() => {
-  const p = (process.env.AVISOS_LUGAR || '').split(';').map(s => s.trim());
-  return [p[0], Number(p[1]), Number(p[2])];
-})();
+const NIVELES = ['', 'TSTM (tormentas no severas)', '1/5 MRGL (riesgo marginal)', '2/5 SLGT (riesgo leve)', '3/5 ENH (riesgo aumentado)', '4/5 MDT (riesgo moderado)'];
 
 const TZ = 'Europe/Madrid';
 const dia = ms => new Intl.DateTimeFormat('en-CA', { timeZone: TZ, year: 'numeric', month: '2-digit', day: '2-digit' }).format(ms);
@@ -49,234 +48,285 @@ const nombreDia = d => new Intl.DateTimeFormat('es-ES', { timeZone: 'UTC', weekd
   .format(Date.parse(`${d}T12:00:00Z`)).replace(',', '');
 const diaSiguiente = d => new Date(Date.parse(`${d}T12:00:00Z`) + 24 * H).toISOString().slice(0, 10);
 const f0 = x => Math.round(x).toLocaleString('es-ES');
+const f1 = x => x.toFixed(1).replace('.', ',');
 const esc = s => String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+const sha = s => crypto.createHash('sha256').update(s).digest('hex');
+const leerJSON = (f, def) => { try { return JSON.parse(fs.readFileSync(f, 'utf8')) || def; } catch { return def; } };
 
-async function json(url) {
+async function bajar(url, binario = false) {
+  if (url.startsWith('/')) return binario ? fs.readFileSync(url) : JSON.parse(fs.readFileSync(url, 'utf8'));
   const r = await fetch(url, { headers: { 'User-Agent': 'visor-meteo-cyl (proyecto personal sin animo de lucro)' } });
   if (!r.ok) throw new Error(`HTTP ${r.status}`);
-  return r.json();
+  return binario ? Buffer.from(await r.arrayBuffer()) : r.json();
 }
 
 /* Horas seguidas en «de-a h»: [15, 16, 17, 20] -> «de 15 a 18 h y de 20 a 21 h». */
 function tramos(horas) {
   const t = [];
-  for (const h of horas) {
+  for (const h of [...new Set(horas)].sort((a, z) => a - z)) {
     const u = t[t.length - 1];
     if (u && h === u[1]) u[1] = h + 1; else t.push([h, h + 1]);
   }
   return t.map(([a, b]) => `de ${a} a ${b % 24} h`).join(' y ');
 }
 
-/* ---------------------------------------------------------------- tormentas (sondeo de AROME) */
+/* ---------------------------------------------------------------- Telegram */
+async function telegram(metodo, datos = {}) {
+  const r = await fetch(`https://api.telegram.org/bot${TOKEN}/${metodo}`, {
+    method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(datos),
+  });
+  const d = await r.json().catch(() => ({}));
+  if (!d.ok) throw Object.assign(new Error(`Telegram ${metodo}: ${r.status}${r.status === 401 ? ' (TELEGRAM_TOKEN no vale)' : ''}`), { codigo: r.status });
+  return d.result;
+}
+const mandar = (chat, texto, silencio = false) => (PRUEBA
+  ? (console.log(`\n--- a ${chat}${silencio ? ' (sin sonido)' : ''} ---\n${texto}`), Promise.resolve())
+  : telegram('sendMessage', { chat_id: chat, text: texto, parse_mode: 'HTML', disable_web_page_preview: true, disable_notification: silencio }));
+
+/* ---------------------------------------------------------------- cálculos por sitio */
+let Sondeo = null;
 function cargarSondeo() {
-  if (!fs.existsSync(SONDEO_JS)) execFileSync('python3', ['scripts/sondeo_del_visor.py', SONDEO_JS], { stdio: 'ignore', timeout: 90e3 });
+  if (Sondeo) return Sondeo;
   const ctx = vm.createContext({ console, window: { devicePixelRatio: 1 } });
-  vm.runInContext(`${fs.readFileSync(SONDEO_JS, 'utf8')}\n;globalThis.Sondeo = Sondeo;`, ctx);
-  return ctx.Sondeo;
+  vm.runInContext(`${fs.readFileSync(process.env.SONDEO_JS || `${DIR}/sondeo.js`, 'utf8')}\n;globalThis.Sondeo = Sondeo;`, ctx);
+  return (Sondeo = ctx.Sondeo);
 }
 
-async function tormentas(estado, ahora, salida) {
-  const e = estado.tormenta ||= { mirado: 0, avisado: {} };
-  if (!PRUEBA && ahora - e.mirado < 55 * 60e3) return;
-  const Sondeo = cargarSondeo();
+/* Tormenta en un sitio, hoy y mañana: {fecha: {max, horas, cape}}; se guarda y se rehace como mucho cada hora. */
+async function tormentaEn(lugar, cache, ahora) {
+  if (cache.tormenta && ahora - cache.tormenta.mirado < 55 * 60e3 && !PRUEBA) return cache.tormenta.dias;
+  const S = cargarSondeo();
   const niveles = TODOS.flatMap(p => ['temperature', 'dew_point', 'wind_speed', 'wind_direction', 'geopotential_height'].map(v => `${v}_${p}hPa`));
   const q = new URLSearchParams({
-    latitude: LAT, longitude: LON, models: 'meteofrance_arome_france', hourly: [...SUPERFICIE, ...niveles].join(','),
+    latitude: lugar.lat, longitude: lugar.lon, models: 'meteofrance_arome_france', hourly: [...SUPERFICIE, ...niveles].join(','),
     timeformat: 'unixtime', forecast_hours: 60, past_hours: 0,
   });
   // AVISOS_OPENMETEO: un fichero con la respuesta, para probar sin gastar cupo de Open-Meteo.
-  const d = process.env.AVISOS_OPENMETEO ? JSON.parse(fs.readFileSync(process.env.AVISOS_OPENMETEO, 'utf8')) : await json(`https://api.open-meteo.com/v1/forecast?${q}`);
-  // Como el visor: solo las horas con dato, y desde la hora de ahora.
-  const h = d.hourly, desde = Math.floor(ahora / H) * 3600;
+  const d = process.env.AVISOS_OPENMETEO ? leerJSON(process.env.AVISOS_OPENMETEO, null) : await bajar(`https://api.open-meteo.com/v1/forecast?${q}`);
+  const h = d.hourly, desde = Math.floor(ahora / H) * 3600;   // como el visor: horas con dato, desde ahora
   const validas = h.time.map((_, i) => i).filter(i => h.temperature_2m[i] !== null && h.time[i] >= desde);
   const hh = {};
   for (const k of Object.keys(h)) hh[k] = validas.map(i => (h[k] ? h[k][i] : null));
-  const hoy = dia(ahora), manana = diaSiguiente(hoy);
-  const porDia = { [hoy]: [], [manana]: [] };
+  const hoy = dia(ahora), dias = { [hoy]: { max: 0, horas: [], cape: 0 }, [diaSiguiente(hoy)]: { max: 0, horas: [], cape: 0 } };
   hh.time.forEach((s, i) => {
-    const k = dia(s * 1000);
-    if (!porDia[k]) return;
+    const x = dias[dia(s * 1000)];
+    if (!x) return;
     let ind = null;
-    try { ind = Sondeo.analizar(Sondeo.perfil(hh, i, TODOS, d.elevation)); } catch { /* hora sin perfil */ }
-    if (ind) porDia[k].push({ hora: horaDe(s * 1000), p: ind.peligro, cape: ind.mu.cape });
+    try { ind = S.analizar(S.perfil(hh, i, TODOS, d.elevation)); } catch { /* hora sin perfil */ }
+    if (!ind) return;
+    const n = ind.peligro.n, hr = horaDe(s * 1000);
+    if (n > x.max) { x.max = n; x.horas = [hr]; } else if (n && n === x.max) x.horas.push(hr);
+    x.cape = Math.max(x.cape, Math.round(ind.mu.cape || 0));
   });
-  e.mirado = ahora;
-  const lineas = [];
-  let sube = false;
-  for (const [k, etiqueta] of [[hoy, 'Hoy'], [manana, 'Mañana']]) {
-    const horas = porDia[k];
-    const max = horas.reduce((m, x) => Math.max(m, x.p.n), 0);
-    console.log(`Tormenta: ${etiqueta.toLowerCase()} nivel ${max} (${horas.length} h)`);
-    if (!max) continue;
-    const pico = horas.filter(x => x.p.n === max);
-    const cape = Math.max(...horas.map(x => x.cape || 0));
-    const p = pico[0].p;
-    lineas.push(`<b>${etiqueta}, ${nombreDia(k)}:</b> ${esc(p.texto)}, ${esc(p.desc)}, ${tramos(pico.map(x => x.hora))}.` +
-      (cape >= 50 ? ` CAPE hasta ${f0(cape)} J/kg.` : ''));
-    if (max > (e.avisado[k] || 0)) { sube = true; e.avisado[k] = max; }
-  }
-  for (const k of Object.keys(e.avisado)) if (k < hoy) delete e.avisado[k];
-  if (sube) {
-    salida.push({
-      tipo: 'tormenta', silencio: true,
-      texto: `⛈️ <b>Riesgo de tormenta en ${esc(NOMBRE)}</b> (sondeo de AROME)\n${lineas.join('\n')}\n` +
-        '<i>Reglas automáticas del visor sobre el sondeo previsto: orientativo, no es un aviso oficial.</i>',
-    });
-  }
+  cache.tormenta = { mirado: ahora, dias };
+  return dias;
 }
 
-/* ---------------------------------------------------------------- nieve (PE-AROME) */
-async function nieve(estado, ahora, salida) {
-  const e = estado.nieve ||= { pasada: null, avisado: {} };
-  const ind = await json(`${PEAROME}/indice.json`);
-  if (!PRUEBA && ind.pasada === e.pasada) return;
-  const r = ind.rejilla;
-  const fi = Math.round((LAT - r.lat0) / r.paso), co = Math.round((LON - r.lon0) / r.paso);
-  const res = await fetch(`${PEAROME}/b_${Math.floor(fi / r.bloque)}_${Math.floor(co / r.bloque)}.bin`);
-  if (!res.ok) throw new Error(`PE-AROME: HTTP ${res.status}`);
-  const b = JSON.parse(zlib.gunzipSync(Buffer.from(await res.arrayBuffer())).toString('utf8'));
-  if (b.pasada !== ind.pasada) return;   // a medio actualizar: la próxima vez
-  const p = b.puntos[`${fi % r.bloque}_${co % r.bloque}`];
-  if (!p || !p.n) throw new Error('PE-AROME: el sitio no está en la rejilla');
-  // Como la tabla por días del visor: suma por día (hora de Madrid) y escenario; el día cuenta si cubre 20 h o más.
-  const manana = diaSiguiente(dia(ahora));
-  const suma = p.n.map(() => 0), con = p.n.map(() => false);
+/* Rayos previstos (una vez por pasada para todos): el tramo en cada sitio, hoy y mañana, en 1 y en 3 h. */
+async function cargarHrayos() {
+  const ind = await bajar(`${HRAYOS}/indice.json`);
+  const b = JSON.parse(zlib.gunzipSync(await bajar(`${HRAYOS}/rayos.bin`, true)).toString('utf8'));
+  if (b.pasada !== ind.pasada) throw new Error('rayos previstos a medio actualizar');
+  return { ind, b };
+}
+function hrayosEn(lugar, hr, ahora) {
+  const { b } = hr, R = b.rejilla;
+  const fi = Math.round((lugar.lat - R.lat0) / R.paso), co = Math.round((lugar.lon - R.lon0) / R.paso);
+  if (fi < 0 || co < 0 || fi >= R.filas || co >= R.cols) return null;
+  const q = fi * R.cols + co;
+  const tramo = r => { for (let i = 0; i < r.length; i += 3) if (q >= r[i] && q < r[i] + r[i + 1]) return r[i + 2]; return 0; };
+  const hoy = dia(ahora), dias = {};
+  for (const d of [hoy, diaSiguiente(hoy)]) dias[d] = { h1: { k: 0, horas: [] }, h3: { k: 0, horas: [] } };
+  for (const [per, largo] of [['h1', 1], ['h3', 3]]) {
+    b[per].t.forEach((t, i) => {
+      const empieza = (t - largo * 3600) * 1000;   // cada dato es lo de la hora (o las 3) que acaba en t
+      const x = dias[dia(empieza)];
+      if (t * 1000 <= ahora || !x) return;
+      const k = tramo(b[per].r[i] || []);
+      if (k) { x[per].k = Math.max(x[per].k, k); x[per].horas.push(...Array.from({ length: largo }, (_, j) => horaDe(empieza + j * H))); }
+    });
+  }
+  return dias;
+}
+const textoTramo = (ind, k) => {
+  const [a, z] = ind.tramos[k - 1], n = v => String(v).replace('.', ',');
+  return z === null ? `más de ${n(a)}` : `${n(a)}–${n(z)}`;
+};
+
+/* Nieve de mañana en un sitio con el PE-AROME: lo de cada escenario (cm), o null si no cubre mañana o está fuera. */
+async function cargarPearome() { return { ind: await bajar(`${PEAROME}/indice.json`), bloques: new Map() }; }
+async function nieveEn(lugar, pe, ahora) {
+  const { ind } = pe, r = ind.rejilla;
+  const fi = Math.round((lugar.lat - r.lat0) / r.paso), co = Math.round((lugar.lon - r.lon0) / r.paso);
+  if (fi < 0 || co < 0 || fi >= r.filas || co >= r.cols) return null;
+  const nombre = `b_${Math.floor(fi / r.bloque)}_${Math.floor(co / r.bloque)}.bin`;
+  if (!pe.bloques.has(nombre)) pe.bloques.set(nombre, JSON.parse(zlib.gunzipSync(await bajar(`${PEAROME}/${nombre}`, true)).toString('utf8')));
+  const b = pe.bloques.get(nombre);
+  const p = b.pasada === ind.pasada ? b.puntos[`${fi % r.bloque}_${co % r.bloque}`] : null;
+  if (!p || !p.n) return null;
+  const manana = diaSiguiente(dia(ahora)), suma = p.n.map(() => 0), con = p.n.map(() => false);
   let horas = 0;
   for (let i = 0; i <= ind.horas; i++) {
-    const t = (ind.inicio + i * 3600) * 1000;
-    if (dia(t) !== manana) continue;
+    if (dia((ind.inicio + i * 3600) * 1000) !== manana) continue;
     let alguno = false;
     p.n.forEach((m, j) => { if (m[i] !== null && m[i] !== undefined) { suma[j] += m[i] / 10; con[j] = true; alguno = true; } });
     if (alguno) horas += 6;
   }
-  e.pasada = ind.pasada;
-  for (const k of Object.keys(e.avisado)) if (k < dia(ahora)) delete e.avisado[k];
   const vals = suma.filter((_, j) => con[j]);
-  if (horas < 20 || !vals.length) { console.log('Nieve: el ensemble aún no cubre mañana'); return; }
-  const si = vals.filter(v => v >= 1).length, prob = 100 * si / vals.length;
-  const media = vals.reduce((a, v) => a + v, 0) / vals.length;
-  console.log(`Nieve: mañana ${f0(prob)} % de 1 cm o más`);
-  const antes = e.avisado[manana] || 0;
-  if (prob > UMBRAL_NIEVE && (!antes || (antes < 80 && prob >= 80))) {
-    e.avisado[manana] = prob;
-    const orden = [...vals].sort((a, z) => a - z), mediana = orden[Math.floor(orden.length / 2)];
-    salida.push({
-      tipo: 'nieve', silencio: true,
-      texto: `❄️ <b>Nieve en ${esc(NOMBRE)} mañana, ${nombreDia(manana)}</b>\n` +
-        `Probabilidad de 1 cm o más: <b>${f0(prob)} %</b> (${si} de ${vals.length} escenarios del ensemble de AROME).\n` +
-        `Lo normal entre los escenarios: ${mediana.toFixed(1).replace('.', ',')} cm; media ${media.toFixed(1).replace('.', ',')} cm; el que más, ${orden[orden.length - 1].toFixed(0)} cm.\n` +
-        `<i>PE-AROME, pasada del ${nombreDia(dia(Date.parse(ind.pasada)))}, ${hhmm(Date.parse(ind.pasada))}.</i>`,
-    });
-  }
+  return horas >= 20 && vals.length ? { dia: manana, vals, pasada: ind.pasada } : null;
 }
 
-/* ---------------------------------------------------------------- rayos previstos (HARMONIE-AROME de AEMET) */
-async function rayosPrevistos(estado, ahora, salida) {
-  const e = estado.hrayos ||= { pasada: null, avisado: {} };
-  const local = HRAYOS.startsWith('/');
-  const ind = local ? JSON.parse(fs.readFileSync(`${HRAYOS}/indice.json`, 'utf8')) : await json(`${HRAYOS}/indice.json`);
-  if (!PRUEBA && ind.pasada === e.pasada) return;
-  let bin;
-  if (local) bin = fs.readFileSync(`${HRAYOS}/rayos.bin`);
-  else {
-    const res = await fetch(`${HRAYOS}/rayos.bin`);
-    if (!res.ok) throw new Error(`rayos previstos: HTTP ${res.status}`);
-    bin = Buffer.from(await res.arrayBuffer());
-  }
-  const b = JSON.parse(zlib.gunzipSync(bin).toString('utf8'));
-  if (b.pasada !== ind.pasada) return;   // a medio actualizar: la próxima vez
-  const R = b.rejilla, fi = Math.round((LAT - R.lat0) / R.paso), co = Math.round((LON - R.lon0) / R.paso);
-  if (fi < 0 || co < 0 || fi >= R.filas || co >= R.cols) throw new Error('rayos previstos: el sitio está fuera de la rejilla');
-  const q = fi * R.cols + co;
-  const tramo = r => { for (let i = 0; i < r.length; i += 3) if (q >= r[i] && q < r[i] + r[i + 1]) return r[i + 2]; return 0; };
-  const TR = ind.tramos || [];
-  const texto = k => (TR[k - 1][1] === null ? `más de ${String(TR[k - 1][0]).replace('.', ',')}` : `${String(TR[k - 1][0]).replace('.', ',')}–${String(TR[k - 1][1]).replace('.', ',')}`);
-  const hoy = dia(ahora), manana = diaSiguiente(hoy);
-  // Cada dato es lo de la hora (o las 3 h) que acaba en t; cuenta para el día en que empieza.
-  const porDia = per => {
-    const largo = per === 'h1' ? 1 : 3, out = { [hoy]: [], [manana]: [] };
-    b[per].t.forEach((t, i) => {
-      const empieza = (t - largo * 3600) * 1000;
-      if (t * 1000 <= ahora || !out[dia(empieza)]) return;
-      const k = tramo(b[per].r[i] || []);
-      if (k) out[dia(empieza)].push({ k, horas: Array.from({ length: largo }, (_, j) => horaDe(empieza + j * H)) });
-    });
-    return out;
-  };
-  const h1 = porDia('h1'), h3 = porDia('h3');
-  e.pasada = ind.pasada;
-  for (const k of Object.keys(e.avisado)) if (k < hoy) delete e.avisado[k];
-  const lineas = [];
-  let sube = false;
-  for (const [d, etiqueta] of [[hoy, 'Hoy'], [manana, 'Mañana']]) {
-    const partes = [];
-    let max = 0;
-    for (const [lista, nombre] of [[h1[d], 'en 1 h'], [h3[d], 'en 3 h']]) {
-      if (!lista.length) continue;
-      const kmax = Math.max(...lista.map(x => x.k));
-      max = Math.max(max, kmax);
-      partes.push(`${nombre}, hasta <b>${texto(kmax)}</b> rayos/km² (${tramos(lista.flatMap(x => x.horas).sort((a, z) => a - z).filter((h, i, a) => a.indexOf(h) === i))})`);
-    }
-    console.log(`Rayos previstos: ${etiqueta.toLowerCase()} tramo ${max}`);
-    if (!max) continue;
-    lineas.push(`<b>${etiqueta}, ${nombreDia(d)}:</b> ${partes.join('; ')}.`);
-    if (max > (e.avisado[d] || 0)) { sube = true; e.avisado[d] = max; }
-  }
-  if (sube) {
-    salida.push({
-      tipo: 'rayos', silencio: true,
-      texto: `⚡ <b>Rayos previstos en ${esc(NOMBRE)}</b> (HARMONIE-AROME de AEMET)\n${lineas.join('\n')}\n` +
-        `<i>Pasada de las ${hhmm(Date.parse(ind.pasada))} del ${nombreDia(dia(Date.parse(ind.pasada)))}. En cada punto, lo máximo de unos 30 km alrededor.</i>`,
-    });
-  }
+/* ---------------------------------------------------------------- textos */
+function lineaTormenta(d, etiqueta, x) {
+  return `<b>${etiqueta}, ${nombreDia(d)}:</b> ${x.max ? `${NIVELES[x.max]}, ${tramos(x.horas)}${x.cape >= 50 ? `; CAPE hasta ${f0(x.cape)} J/kg` : ''}` : 'sin riesgo'}.`;
 }
-
-/* ---------------------------------------------------------------- Telegram */
-async function mandar(texto, silencio) {
-  const r = await fetch(`https://api.telegram.org/bot${process.env.TELEGRAM_TOKEN}/sendMessage`, {
-    method: 'POST', headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ chat_id: process.env.TELEGRAM_CHAT_ID, text: texto, parse_mode: 'HTML', disable_web_page_preview: true, disable_notification: silencio }),
-  });
-  if (!r.ok) throw new Error(`Telegram: HTTP ${r.status}${r.status === 401 ? ' (TELEGRAM_TOKEN no vale)' : r.status === 400 || r.status === 403 ? ' (revisa TELEGRAM_CHAT_ID y que le hayas escrito al bot)' : ''}`);
+function lineaRayos(d, etiqueta, x, ind) {
+  const partes = [['en 1 h', x.h1], ['en 3 h', x.h3]].filter(([, y]) => y.k)
+    .map(([n, y]) => `${n}, hasta <b>${textoTramo(ind, y.k)}</b> rayos/km² (${tramos(y.horas)})`);
+  return `<b>${etiqueta}, ${nombreDia(d)}:</b> ${partes.length ? partes.join('; ') : 'ninguno'}.`;
 }
+function textoNieve(n, cm) {
+  const si = n.vals.filter(v => v >= cm).length, prob = 100 * si / n.vals.length;
+  const orden = [...n.vals].sort((a, z) => a - z);
+  return { prob, texto: `Probabilidad de ${cm} cm o más: <b>${f0(prob)} %</b> (${si} de ${n.vals.length} escenarios del ensemble de AROME). ` +
+    `Lo normal: ${f1(orden[Math.floor(orden.length / 2)])} cm; el escenario que más, ${f0(orden[orden.length - 1])} cm.` };
+}
+const resumenConfig = c => [
+  c.tormenta.on ? `⛈️ riesgo de tormenta desde ${NIVELES[c.tormenta.nivel]}` : '',
+  c.rayos.on ? `⚡ rayos previstos desde el tramo ${c.rayos.tramo} de 11` : '',
+  c.nieve.on ? `❄️ nieve mañana: ${c.nieve.prob} % o más de ${c.nieve.cm} cm` : '',
+].filter(Boolean).join('\n') || '(ningún aviso encendido)';
 
+/* ---------------------------------------------------------------- todo junto */
 async function main() {
-  if (!NOMBRE || !Number.isFinite(LAT) || !Number.isFinite(LON)) { console.log('Falta AVISOS_LUGAR («nombre;latitud;longitud»): no se avisa'); return; }
-  if (!PRUEBA && (!process.env.TELEGRAM_TOKEN || !process.env.TELEGRAM_CHAT_ID)) { console.log('Faltan TELEGRAM_TOKEN o TELEGRAM_CHAT_ID: no se avisa'); return; }
-  const ahora = Date.now();
-  let estado = {};
-  try { estado = JSON.parse(fs.readFileSync(ESTADO, 'utf8')); } catch { /* la primera vez */ }
-  const salida = [];
-  if (!estado.saludo) {
-    salida.push({ tipo: 'saludo', silencio: false, texto: `✅ <b>Avisos para ${esc(NOMBRE)} activados</b>\n` +
-      '⛈️ Riesgo de tormenta del sondeo de AROME (hoy y mañana; se mira cada hora).\n' +
-      `❄️ Nieve: si mañana hay más del ${UMBRAL_NIEVE} % de probabilidad de 1 cm o más (ensemble de AROME).\n` +
-      '⚡ Rayos previstos por el HARMONIE-AROME de AEMET (hoy y mañana, en 1 h y en 3 h).\nDe 23 a 8 h llegan sin sonido.' });
+  if (!TOKEN && !PRUEBA) { console.log('Falta TELEGRAM_TOKEN: no se avisa'); return; }
+  const ahora = Date.now(), hoy = dia(ahora), manana = diaSiguiente(hoy);
+  const noche = (hr => hr >= 23 || hr < 8)(horaDe(ahora));
+  const config = leerJSON(`${DIR}/.avisos_config.json`, {});
+  const estado = leerJSON(`${DIR}/.avisos_estado.json`, {});
+  estado.enlaces ||= {}; estado.personas ||= {}; estado.sitios ||= {};
+  let mandados = 0;
+
+  // 1. El bot: su nombre (para el enlace del panel) y lo que le han escrito.
+  if (!PRUEBA) {
+    estado.bot = (await telegram('getMe')).username;
+    const nuevos = await telegram('getUpdates', { offset: (estado.offset || 0) + 1, timeout: 0, allowed_updates: ['message'] });
+    for (const u of nuevos) {
+      estado.offset = Math.max(estado.offset || 0, u.update_id);
+      const m = u.message;
+      if (!m || !m.text || !m.chat) continue;
+      const chat = m.chat.id, texto = m.text.trim();
+      const inicio = texto.match(/^\/start(?:\s+([A-Za-z0-9]{16,40}))?$/);
+      if (inicio && inicio[1] && config[sha(inicio[1])]) {
+        const k = sha(inicio[1]), c = config[k];
+        estado.enlaces[k] = { chat, desde: new Date(ahora).toISOString() };
+        await mandar(chat, `✅ <b>Enlazado con el visor Meteo CyL</b>\nTe avisaré para <b>${esc(c.lugar.nombre)}</b> de:\n${resumenConfig(c)}\n` +
+          'Lo cambias cuando quieras en el visor → «🔔 Avisos por Telegram». Para que deje de escribirte, «/parar».');
+      } else if (/^\/(parar|stop)\b/.test(texto)) {
+        for (const [k, e] of Object.entries(estado.enlaces)) if (e.chat === chat) delete estado.enlaces[k];
+        await mandar(chat, '🔕 Ya no te mando avisos. Para volver: en el visor, «🔔 Avisos por Telegram» → «Enlazar con Telegram».');
+      } else {
+        await mandar(chat, 'Hola. Soy el bot de avisos del visor Meteo CyL. Para recibir avisos: en el visor, abre «🔔 Avisos por Telegram», ' +
+          'elige tu sitio y tus avisos, pulsa «Guardar» y luego «Enlazar con Telegram». Para dejar de recibirlos, «/parar».');
+      }
+      mandados++;
+    }
   }
-  const pasos = [['tormenta', () => tormentas(estado, ahora, salida)], ['nieve', () => nieve(estado, ahora, salida)], ['rayos', () => rayosPrevistos(estado, ahora, salida)]];
-  // Si un aviso no se puede mirar 3 veces seguidas, el bot lo dice (una vez, hasta que vuelva a ir bien).
-  const NOMBRES = { tormenta: 'el riesgo de tormenta', nieve: 'la nieve', rayos: 'los rayos previstos' };
-  const fallan = estado.fallan ||= {};
-  let fallos = 0;
-  for (const [nombre, f] of pasos) {
-    try { await f(); fallan[nombre] = 0; } catch (err) {
-      fallos++;
-      console.log(`Aviso de ${nombre}: no se ha podido mirar (${err.message})`);
-      fallan[nombre] = (fallan[nombre] || 0) + 1;
-      if (fallan[nombre] === 3) {
-        salida.push({ tipo: 'fallo', silencio: true, texto: `⚠️ No he podido mirar ${NOMBRES[nombre]} las 3 últimas veces (${esc(err.message)}). Sigo intentándolo; te escribo si vuelve a fallar después de ir bien.` });
+
+  // 2. Quien ha quitado sus avisos en el visor.
+  for (const [k, e] of Object.entries(estado.enlaces)) {
+    if (config[k]) continue;
+    delete estado.enlaces[k];
+    try { await mandar(e.chat, '🔕 Has quitado tus avisos en el visor: ya no te escribo. Para volver, «Enlazar con Telegram» en el panel de avisos.'); mandados++; } catch { /* nada */ }
+  }
+  for (const k of Object.keys(estado.personas)) if (!estado.enlaces[k]) delete estado.personas[k];
+
+  // 3. Quién recibe algo y lo que hay que calcular.
+  const pidePrueba = x => (x.c.prueba || 0) > (x.p.prueba || 0);
+  const quienes = Object.entries(estado.enlaces).map(([k, e]) => ({ k, chat: e.chat, c: config[k], p: (estado.personas[k] ||= {}) }))
+    .filter(x => x.c && (x.c.activo || pidePrueba(x)));
+  const clave = l => `${l.lat.toFixed(3)},${l.lon.toFixed(3)}`;
+  const sitios = [...new Set(quienes.map(x => clave(x.c.lugar)))].slice(0, MAX_SITIOS);
+  const fallos = [];
+  let hr = null, pe = null;
+  if (quienes.some(x => x.c.rayos.on || pidePrueba(x))) { try { hr = await cargarHrayos(); } catch (e) { fallos.push(`los rayos previstos (${e.message})`); } }
+  if (quienes.some(x => x.c.nieve.on || pidePrueba(x))) { try { pe = await cargarPearome(); } catch (e) { fallos.push(`la nieve (${e.message})`); } }
+  const calc = {};
+  for (const s of sitios) {
+    const delSitio = quienes.filter(x => clave(x.c.lugar) === s), lugar = delSitio[0].c.lugar;
+    const cache = (estado.sitios[s] ||= {});
+    const r = (calc[s] = {});
+    if (delSitio.some(x => x.c.tormenta.on || pidePrueba(x))) {
+      try { r.tormenta = await tormentaEn(lugar, cache, ahora); } catch (e) { fallos.push(`el riesgo de tormenta (${e.message})`); }
+    }
+    if (hr) r.rayos = hrayosEn(lugar, hr, ahora);
+    if (pe) { try { r.nieve = await nieveEn(lugar, pe, ahora); } catch (e) { fallos.push(`la nieve (${e.message})`); } }
+  }
+  for (const s of Object.keys(estado.sitios)) if (!sitios.includes(s)) delete estado.sitios[s];
+
+  // 4. Cada persona: lo que pasa de su umbral y aún no se le ha dicho (o ha empeorado).
+  for (const x of quienes) {
+    const { c, p } = x, r = calc[clave(c.lugar)] || {}, lugar = esc(c.lugar.nombre);
+    p.tormenta ||= {}; p.rayos ||= {}; p.nieve ||= {};
+    for (const a of [p.tormenta, p.rayos, p.nieve]) for (const d of Object.keys(a)) if (d < hoy) delete a[d];
+    const msjs = [];
+    const dias = [[hoy, 'Hoy'], [manana, 'Mañana']];
+    if (c.activo && c.tormenta.on && r.tormenta) {
+      const llega = d => r.tormenta[d] && r.tormenta[d].max >= c.tormenta.nivel;
+      const sube = dias.filter(([d]) => llega(d) && r.tormenta[d].max > (p.tormenta[d] || 0));
+      if (sube.length) {
+        for (const [d] of sube) p.tormenta[d] = r.tormenta[d].max;
+        msjs.push(`⛈️ <b>Riesgo de tormenta en ${lugar}</b> (sondeo de AROME)\n` +
+          dias.filter(([d]) => llega(d)).map(([d, e]) => lineaTormenta(d, e, r.tormenta[d])).join('\n') +
+          '\n<i>Reglas automáticas del visor sobre el sondeo previsto: orientativo, no es un aviso oficial.</i>');
+      }
+    }
+    if (c.activo && c.rayos.on && r.rayos) {
+      const k = d => Math.max(r.rayos[d].h1.k, r.rayos[d].h3.k);
+      const sube = dias.filter(([d]) => k(d) >= c.rayos.tramo && k(d) > (p.rayos[d] || 0));
+      if (sube.length) {
+        for (const [d] of sube) p.rayos[d] = k(d);
+        msjs.push(`⚡ <b>Rayos previstos en ${lugar}</b> (HARMONIE-AROME de AEMET)\n` +
+          dias.filter(([d]) => k(d) >= c.rayos.tramo).map(([d, e]) => lineaRayos(d, e, r.rayos[d], hr.ind)).join('\n') +
+          `\n<i>Pasada de las ${hhmm(Date.parse(hr.ind.pasada))}. En cada punto, lo máximo de unos 30 km alrededor.</i>`);
+      }
+    }
+    if (c.activo && c.nieve.on && r.nieve) {
+      const { prob, texto } = textoNieve(r.nieve, c.nieve.cm), antes = p.nieve[r.nieve.dia] || 0;
+      if (prob >= c.nieve.prob && (!antes || (antes < 80 && prob >= 80))) {
+        p.nieve[r.nieve.dia] = prob;
+        msjs.push(`❄️ <b>Nieve en ${lugar} mañana, ${nombreDia(r.nieve.dia)}</b>\n${texto}`);
+      }
+    }
+    // «Mandarme una prueba» del panel: cómo está ahora todo, pase o no de los umbrales.
+    if (pidePrueba(x)) {
+      p.prueba = c.prueba;
+      const t = r.tormenta, ry = r.rayos;
+      msjs.push(`🔔 <b>Prueba: los avisos funcionan</b> (${lugar})\nAhora mismo:\n` +
+        (t ? `⛈️ ${dias.map(([d, e]) => lineaTormenta(d, e, t[d])).join(' ')}\n` : '⛈️ Tormenta: no se ha podido mirar.\n') +
+        (ry ? `⚡ ${dias.map(([d, e]) => lineaRayos(d, e, ry[d], hr.ind)).join(' ')}\n` : '⚡ Rayos previstos: no hay para este sitio (o no se han podido mirar).\n') +
+        (r.nieve ? `❄️ Mañana: ${textoNieve(r.nieve, c.nieve.cm).texto}\n` : '❄️ Nieve: el ensemble de AROME solo cubre Castilla y León (o aún no llega a mañana).\n') +
+        `Tus avisos:\n${c.activo ? resumenConfig(c) : '⏸️ en pausa'}`);
+    }
+    for (const t of msjs) {
+      try { await mandar(x.chat, t, c.noche && noche && !t.startsWith('🔔')); mandados++; } catch (e) {
+        if (e.codigo === 403) { delete estado.enlaces[x.k]; break; }   // ha bloqueado al bot
+        throw e;
       }
     }
   }
-  const noche = (hr => hr >= 23 || hr < 8)(horaDe(ahora));
-  for (const m of salida) {
-    if (PRUEBA) { console.log(`\n--- ${m.tipo}${m.silencio && noche ? ' (sin sonido)' : ''} ---\n${m.texto}`); continue; }
-    await mandar(m.texto, m.silencio && noche);
-    if (m.tipo === 'saludo') estado.saludo = new Date(ahora).toISOString();
+
+  // 5. Si algo no se puede mirar 3 veces seguidas, se dice (una vez) a quien recibe avisos.
+  estado.fallan = fallos.length ? (estado.fallan || 0) + 1 : 0;
+  if (estado.fallan === 3) {
+    for (const x of quienes) {
+      try { await mandar(x.chat, `⚠️ No he podido mirar ${esc([...new Set(fallos)].join(' ni '))} las 3 últimas veces. Sigo intentándolo.`, true); mandados++; } catch { /* nada */ }
+    }
   }
-  console.log(`Avisos: ${salida.length} ${PRUEBA ? 'de prueba' : 'mandados'}${salida.length ? ` (${salida.map(m => m.tipo).join(', ')})` : ''}`);
-  if (!PRUEBA) { fs.mkdirSync('datos', { recursive: true }); fs.writeFileSync(ESTADO, JSON.stringify(estado)); }
-  if (fallos === pasos.length) process.exitCode = 1;
+  estado.mirado = new Date(ahora).toISOString();
+  console.log(`Avisos: ${Object.keys(estado.enlaces).length} enlazados, ${sitios.length} sitios, ${mandados} mensajes` +
+    (fallos.length ? `; no se ha podido mirar: ${[...new Set(fallos.map(f => f.split(' (')[0]))].join(', ')}` : ''));
+  if (!PRUEBA) fs.writeFileSync(`${DIR}/.avisos_estado.json`, JSON.stringify(estado));
 }
 
-main();
+main().catch(e => { console.log(`Avisos: ${e.message}`); process.exitCode = 1; });
