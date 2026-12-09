@@ -335,8 +335,10 @@ def main():
           + (f"; {total - len(tareas)} ya estaban" if total > len(tareas) else "") + ")…")
     with ThreadPoolExecutor(HILOS) as hilos:
         for i, _ in enumerate(hilos.map(una, tareas), 1):
-            if i % 500 == 0:
-                print(f"  {i}/{len(tareas)} en {time.time() - t0:.0f} s ({len(fallos)} fallos)")
+            if i % 50 == 0:   # unos 5 min a 10 por minuto, para ver cómo va
+                hechas = total - len(tareas) + i
+                print(f"  {hechas}/{total} ({100 * hechas // total} %) en {(time.time() - t0) / 60:.0f} min"
+                      f" ({len(fallos)} fallos)", flush=True)
     print(f"Hecho en {time.time() - t0:.0f} s: {len(fallos)} fallos")
     for f in fallos[:10]:
         print("  ", f)
