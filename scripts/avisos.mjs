@@ -6,8 +6,10 @@
  *      sitio y modelo se mira una vez por hora.
  *   ⚡ Rayos previstos por el HARMONIE-AROME de AEMET (rama «hrayos»; lo mismo que el meteograma del visor):
  *      rayos/km² en 1 h y en 3 h, hoy y mañana, en los 11 tramos de AEMET.
- *   ❄️ Nieve mañana con el ensemble de AROME (PE-AROME, rama «pearome»; solo Castilla y León): la parte de los 25
- *      escenarios que dan la nieve elegida (1 cm o más…), como «❄️ ≥1 cm» de la tabla por días del visor.
+ *   ❄️ Nieve mañana con ensembles: la parte de los escenarios que dan la nieve elegida (1 cm o más…), como «❄️ ≥1 cm»
+ *      de la tabla por días del visor. Cada uno elige: PE-AROME (rama «pearome», 25 escenarios, solo Castilla y León;
+ *      si falla o no llega, ECMWF ENS), ECMWF ENS (51), los dos, o los tres (y GFS ENS, 31; los de Open-Meteo, cada
+ *      sitio como mucho cada 3 h). Con varios, avisa si cualquiera llega al umbral.
  *
  * Avisa la primera vez que un día llega al umbral de esa persona y otra vez solo si ese día empeora (nieve: otra
  * si llega al 80 %). Con «silencio de noche», de 23 a 8 h llegan sin sonido.
@@ -39,6 +41,9 @@ const H = 3600e3;
 const TODOS = [1000, 950, 925, 900, 850, 800, 750, 700, 650, 600, 550, 500, 450, 400, 350, 300, 250, 200, 150, 100];
 const SUPERFICIE = ['temperature_2m', 'dew_point_2m', 'relative_humidity_2m', 'precipitation', 'snowfall', 'cloud_cover_low', 'cloud_cover_mid',
   'cloud_cover_high', 'wind_speed_10m', 'wind_direction_10m', 'wind_gusts_10m', 'pressure_msl', 'surface_pressure', 'cape'];
+const ENS = { pearome: 'PE-AROME', ecmwf: 'ECMWF ENS', gfs: 'GFS ENS' };
+const ENS_ID = { ecmwf: 'ecmwf_ifs025', gfs: 'gfs_seamless' };
+const ENS_DE = { pearome: ['pearome'], ecmwf: ['ecmwf'], ambos: ['pearome', 'ecmwf'], todos: ['pearome', 'ecmwf', 'gfs'] };
 const MODELOS = { arome: ['AROME', 'meteofrance_arome_france'], arpege: ['ARPEGE', 'meteofrance_arpege_europe'] };
 const NIVELES = ['', 'TSTM (tormentas no severas)', '1/5 MRGL (riesgo marginal)', '2/5 SLGT (riesgo leve)', '3/5 ENH (riesgo aumentado)', '4/5 MDT (riesgo moderado)'];
 
@@ -185,6 +190,28 @@ async function nieveEn(lugar, pe, ahora) {
   return horas >= 20 && vals.length ? { dia: manana, vals, pasada: ind.pasada } : null;
 }
 
+/* Nieve de mañana con un ensemble de Open-Meteo (ecmwf, gfs): como nieveEn. Se guarda 3 h por sitio. */
+async function nieveEnsemble(lugar, cache, ahora, id) {
+  const guardado = cache[`nieve_${id}`];
+  if (guardado && ahora - guardado.mirado < 3 * H && !PRUEBA) return guardado.n;
+  const q = new URLSearchParams({ latitude: lugar.lat, longitude: lugar.lon, models: ENS_ID[id], hourly: 'snowfall', timeformat: 'unixtime', forecast_days: 3, timezone: TZ });
+  const fichero = process.env[`AVISOS_ENS_${id.toUpperCase()}`];
+  const d = fichero ? leerJSON(fichero, null) : await bajar(`https://ensemble-api.open-meteo.com/v1/ensemble?${q}`);
+  const h = d.hourly, miembros = Object.keys(h).filter(k => k === 'snowfall' || k.startsWith('snowfall_member'));
+  const manana = diaSiguiente(dia(ahora)), suma = miembros.map(() => 0), con = miembros.map(() => false);
+  let horas = 0;
+  h.time.forEach((t, i) => {
+    if (dia(t * 1000) !== manana) return;
+    let alguno = false;
+    miembros.forEach((m, j) => { const v = h[m][i]; if (v !== null && v !== undefined) { suma[j] += v; con[j] = true; alguno = true; } });
+    if (alguno) horas++;
+  });
+  const vals = suma.filter((_, j) => con[j]);
+  const n = horas >= 20 && vals.length ? { dia: manana, vals } : null;
+  cache[`nieve_${id}`] = { mirado: ahora, n };
+  return n;
+}
+
 /* ---------------------------------------------------------------- textos */
 function lineaTormenta(d, etiqueta, x, modelo = '') {
   return `${modelo ? `<b>${modelo}</b> · ` : ''}<b>${etiqueta}, ${nombreDia(d)}:</b> ${x.max ? `${NIVELES[x.max]}, ${tramos(x.horas)}${x.cape >= 50 ? `; CAPE hasta ${f0(x.cape)} J/kg` : ''}` : 'sin riesgo'}.`;
@@ -194,11 +221,19 @@ function lineaRayos(d, etiqueta, x, ind) {
     .map(([n, y]) => `${n}, hasta <b>${textoTramo(ind, y.k)}</b> rayos/km² (${tramos(y.horas)})`);
   return `<b>${etiqueta}, ${nombreDia(d)}:</b> ${partes.length ? partes.join('; ') : 'ninguno'}.`;
 }
-function textoNieve(n, cm) {
+function textoNieve(n, cm, nombre) {
   const si = n.vals.filter(v => v >= cm).length, prob = 100 * si / n.vals.length;
   const orden = [...n.vals].sort((a, z) => a - z);
-  return { prob, texto: `Probabilidad de ${cm} cm o más: <b>${f0(prob)} %</b> (${si} de ${n.vals.length} escenarios del ensemble de AROME). ` +
-    `Lo normal: ${f1(orden[Math.floor(orden.length / 2)])} cm; el escenario que más, ${f0(orden[orden.length - 1])} cm.` };
+  return { prob, texto: `<b>${nombre}</b>: <b>${f0(prob)} %</b> de ${cm} cm o más (${si} de ${n.vals.length} escenarios); ` +
+    `lo normal, ${f1(orden[Math.floor(orden.length / 2)])} cm; el que más, ${f0(orden[orden.length - 1])} cm.` };
+}
+const TXT_ENS = { pearome: 'con el PE-AROME (o el ECMWF ENS si falla)', ecmwf: 'con el ECMWF ENS', ambos: 'con el PE-AROME y el ECMWF ENS', todos: 'con PE-AROME, ECMWF ENS y GFS ENS' };
+/* Los ensembles de nieve que valen para una persona: [[id, n], …] según lo que eligió y lo que hay en su sitio. */
+function nievesDe(c, nv) {
+  if (!nv) return [];
+  const m = c.nieve.modelo || 'pearome';
+  if (m === 'pearome') return nv.pearome ? [['pearome', nv.pearome]] : nv.ecmwf ? [['ecmwf', nv.ecmwf]] : [];
+  return ENS_DE[m].filter(id => nv[id]).map(id => [id, nv[id]]);
 }
 const TXT_MODELO = { arome: 'con AROME (y ARPEGE donde no llega)', arpege: 'con ARPEGE', ambos: 'con AROME y ARPEGE (el peor de los dos)' };
 /* Los sondeos que valen para una persona: [[nombre, días], …] según lo que eligió y lo que hay en su sitio. */
@@ -212,7 +247,7 @@ function sondeosDe(c, t) {
 const resumenConfig = c => [
   c.tormenta.on ? `⛈️ riesgo de tormenta desde ${NIVELES[c.tormenta.nivel]}, ${TXT_MODELO[c.tormenta.modelo || 'arome']}` : '',
   c.rayos.on ? `⚡ rayos previstos desde el tramo ${c.rayos.tramo} de 11` : '',
-  c.nieve.on ? `❄️ nieve mañana: ${c.nieve.prob} % o más de ${c.nieve.cm} cm` : '',
+  c.nieve.on ? `❄️ nieve mañana: ${c.nieve.prob} % o más de ${c.nieve.cm} cm, ${TXT_ENS[c.nieve.modelo || 'pearome']}` : '',
 ].filter(Boolean).join('\n') || '(ningún aviso encendido)';
 
 /* ---------------------------------------------------------------- todo junto */
@@ -268,7 +303,7 @@ async function main() {
   const fallos = [];
   let hr = null, pe = null;
   if (quienes.some(x => x.c.rayos.on || pidePrueba(x))) { try { hr = await cargarHrayos(); } catch (e) { fallos.push(`los rayos previstos (${e.message})`); } }
-  if (quienes.some(x => x.c.nieve.on || pidePrueba(x))) { try { pe = await cargarPearome(); } catch (e) { fallos.push(`la nieve (${e.message})`); } }
+  if (quienes.some(x => x.c.nieve.on || pidePrueba(x))) { try { pe = await cargarPearome(); } catch (e) { console.log(`PE-AROME no disponible (${e.message}): va el ECMWF ENS`); } }
   const calc = {};
   for (const s of sitios) {
     const delSitio = quienes.filter(x => clave(x.c.lugar) === s), lugar = delSitio[0].c.lugar;
@@ -283,7 +318,16 @@ async function main() {
       } catch (e) { fallos.push(`el riesgo de tormenta (${e.message})`); }
     }
     if (hr) r.rayos = hrayosEn(lugar, hr, ahora);
-    if (pe) { try { r.nieve = await nieveEn(lugar, pe, ahora); } catch (e) { fallos.push(`la nieve (${e.message})`); } }
+    const nieves = delSitio.filter(x => x.c.nieve.on || pidePrueba(x)).map(x => x.c.nieve.modelo || 'pearome');
+    if (nieves.length) {
+      r.nieve = {};
+      if (pe && nieves.some(m => m !== 'ecmwf')) { try { r.nieve.pearome = await nieveEn(lugar, pe, ahora); } catch (e) { r.nieve.pearome = null; } }
+      const ids = new Set(nieves.flatMap(m => ENS_DE[m]).filter(id => id !== 'pearome'));
+      if (nieves.includes('pearome') && !r.nieve.pearome) ids.add('ecmwf');   // el respaldo del PE-AROME
+      for (const id of ids) {
+        try { r.nieve[id] = await nieveEnsemble(lugar, cache, ahora, id); } catch (e) { fallos.push(`la nieve con ${ENS[id]} (${e.message})`); }
+      }
+    }
   }
   for (const s of Object.keys(estado.sitios)) if (!sitios.includes(s)) delete estado.sitios[s];
 
@@ -317,11 +361,14 @@ async function main() {
           `\n<i>Pasada de las ${hhmm(Date.parse(hr.ind.pasada))}. En cada punto, lo máximo de unos 30 km alrededor.</i>`);
       }
     }
-    if (c.activo && c.nieve.on && r.nieve) {
-      const { prob, texto } = textoNieve(r.nieve, c.nieve.cm), antes = p.nieve[r.nieve.dia] || 0;
+    const nieves = nievesDe(c, r.nieve);
+    if (c.activo && c.nieve.on && nieves.length) {
+      const textos = nieves.map(([id, n]) => textoNieve(n, c.nieve.cm, ENS[id]));
+      const prob = Math.max(...textos.map(t => t.prob)), d = nieves[0][1].dia, antes = p.nieve[d] || 0;
       if (prob >= c.nieve.prob && (!antes || (antes < 80 && prob >= 80))) {
-        p.nieve[r.nieve.dia] = prob;
-        msjs.push(`❄️ <b>Nieve en ${lugar} mañana, ${nombreDia(r.nieve.dia)}</b>\n${texto}`);
+        p.nieve[d] = prob;
+        const respaldo = (c.nieve.modelo || 'pearome') === 'pearome' && nieves[0][0] === 'ecmwf' ? '\n<i>El PE-AROME no está o no llega aquí: va con el ECMWF ENS.</i>' : '';
+        msjs.push(`❄️ <b>Nieve en ${lugar} mañana, ${nombreDia(d)}</b>\n${textos.map(t => t.texto).join('\n')}${respaldo}`);
       }
     }
     // «Mandarme una prueba» del panel: cómo está ahora todo, pase o no de los umbrales.
@@ -331,7 +378,7 @@ async function main() {
       msjs.push(`🔔 <b>Prueba: los avisos funcionan</b> (${lugar})\nAhora mismo:\n` +
         (sondeos.length ? sondeos.map(([n, t]) => `⛈️ <b>${n}</b>: ${dias.map(([d, e]) => lineaTormenta(d, e, t[d])).join(' ')}\n`).join('') : '⛈️ Tormenta: no se ha podido mirar.\n') +
         (ry ? `⚡ ${dias.map(([d, e]) => lineaRayos(d, e, ry[d], hr.ind)).join(' ')}\n` : '⚡ Rayos previstos: no hay para este sitio (o no se han podido mirar).\n') +
-        (r.nieve ? `❄️ Mañana: ${textoNieve(r.nieve, c.nieve.cm).texto}\n` : '❄️ Nieve: el ensemble de AROME solo cubre Castilla y León (o aún no llega a mañana).\n') +
+        (nieves.length ? nieves.map(([id, n]) => `❄️ Mañana: ${textoNieve(n, c.nieve.cm, ENS[id]).texto}\n`).join('') : '❄️ Nieve: no se ha podido mirar (o los ensembles aún no llegan a mañana).\n') +
         `Tus avisos:\n${c.activo ? resumenConfig(c) : '⏸️ en pausa'}`);
     }
     for (const t of msjs) {
