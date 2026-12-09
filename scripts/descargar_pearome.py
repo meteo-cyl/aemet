@@ -21,7 +21,7 @@ del sitio que se mira:
 Cada petición a la API es un miembro, una variable y una hora (no deja pedir un tramo de horas, y pedir un
 pueblo cuesta lo mismo que el recuadro entero). Cada hora serían unas 3.900 por pasada, y la clave se quedó sin
 cupo el 8/12 (es por minuto); cada 6 h son unas 650 (25 miembros × 3 variables × 9 horas), a LIMITE por
-segundo: algo menos de una hora.
+segundo: algo más de una hora.
 
 Si la pasada más reciente ya está descargada (la de --anterior), no se hace nada.
 
@@ -53,8 +53,8 @@ BLOQUE = 5
 HORAS_MIN = 48        # una pasada con menos horas que esto se da por incompleta (aún saliendo; enteras llegan a 51 h)
 HILOS = 4             # Météo-France tarda en contestar (el 9/12, ~12 s cada una): con 2 no se llegaba al límite
                       # de LIMITE y la descarga pasaba de la hora (se cortaba). LIMITE sigue mandando.
-LIMITE = 0.2          # (desde el 9/12, más despacio: 12 por minuto, bien por debajo de su cupo; ~650 peticiones,
-                      # algo menos de una hora, y no importa que tarde) peticiones por segundo como mucho: el cupo es POR MINUTO y más bajo que los 900 de la
+LIMITE = 10 / 60      # (desde el 9/12, más despacio: 10 por minuto, bien por debajo de su cupo; ~650 peticiones,
+                      # algo más de una hora, y no importa que tarde) peticiones por segundo como mucho: el cupo es POR MINUTO y más bajo que los 900 de la
                       # suscripción (lo pone un servidor interno de Météo-France). El 8/12, a 2 por segundo, la mitad
                       # dio «You have exceeded your quota… after <el minuto siguiente>», y a 45 por minuto salieron
                       # de media 21 (esperando al minuto siguiente): unas 21 por minuto, y si salta, se espera (pedir)
