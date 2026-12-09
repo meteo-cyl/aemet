@@ -217,10 +217,16 @@ def main():
             "vv": act.get("vien"), "dv": act.get("dv"), "racha": act.get("rach"),
             **comun.humedad(act.get("hume"), t=act.get("temp")),
         }
-        mejorar_con_diez(fila, diez.get(e["id"]), ahora, medianoche)
         salida.append(fila)
 
     guardado = guardar_diez(diez, series, ahora)
+    # Lo de cada 10 minutos, con todo lo guardado y no solo con lo de esta vez: la respuesta de AEMET no siempre
+    # trae la última lectura que ya dio en la anterior, y la estación volvía atrás (a la hora en punto).
+    medianoche = datetime.combine(ahora.astimezone(comun.HORA_LOCAL).date(), datetime.min.time(), comun.HORA_LOCAL)
+    for fila in salida:
+        obs = guardado.get(fila["id"])
+        if obs:
+            mejorar_con_diez(fila, sorted((c, v) for c, v in obs.items() if ahora - c <= timedelta(hours=26)), ahora, medianoche)
     series = {sid: serie_con_diez(horas, guardado.get(sid)) for sid, horas in series.items()}
     n = comun.escribir_red("aemet", "AEMET", "AEMET", salida)
     comun.escribir_series("aemet", series)
@@ -257,13 +263,14 @@ def mejorar_con_diez(fila, lista, ahora, medianoche):
 def guardar_diez(diez, series, ahora):
     """Une lo de cada 10 minutos de esta vez con lo guardado, se queda con las últimas 48 h de las estaciones
     de la serie y lo guarda. Devuelve {IDEMA: {datetime UTC: {t, p, vv, racha, dv}}}."""
-    campos = ["t", "p", "vv", "racha", "dv"]   # los de la serie (sin «tc», que es solo de carreteras)
+    campos = ["t", "p", "vv", "racha", "dv", "hr"]   # los de la serie (sin «tc», que es solo de carreteras) y la humedad
     todas = {}
     previo = comun.leer_json(DIEZ_GUARDADO, None)
-    if previo and previo.get("campos") == campos:
+    if previo and isinstance(previo.get("campos"), list) and set(previo["campos"]) <= set(campos):   # uno anterior sin «hr», también
+        campos_previos = previo["campos"]
         base = comun.leer_iso(previo["base"])
         for sid, filas in previo["estaciones"].items():
-            todas[sid] = {base + timedelta(minutes=f[0]): dict(zip(campos, f[1:])) for f in filas}
+            todas[sid] = {base + timedelta(minutes=f[0]): dict(zip(campos_previos, f[1:])) for f in filas}
     for sid, lista in diez.items():
         destino = todas.setdefault(sid, {})
         for cuando, v in lista:
