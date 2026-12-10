@@ -245,7 +245,11 @@ function cieloDelDia(D, nub, ens, tormentaProbable) {
   if (ens && ens.p_lluvia >= 60) return c('lluvia', 'Lluvia', false);
   if (pocas) return null;
   if (ens && ens.p_lluvia >= 30) return c(noche ? 'nube' : 'chubasco', 'Posible lluvia');
-  if (niebla >= hs.length / 2) return c('niebla', 'Niebla');
+  // Niebla: solo las barras; con nubes medias por encima (la mitad de las horas de niebla, del 50 % o más), nube y niebla
+  if (niebla >= hs.length / 2) {
+    const conMedias = hs.filter(x => x.niebla && x.media >= 50).length >= niebla / 2;
+    return conMedias ? c('niebla_nube', 'Niebla y nubes por encima') : c('niebla', 'Niebla');
+  }
   const nb = nieblaMan >= 3 ? ', nieblas por la mañana' : '';
   if (media < 20 && altas >= 40) return c(noche ? 'luna' : 'sol_velo', (noche ? 'Despejado, con nubes altas' : 'Sol con nubes altas') + nb);
   if (media < 20) return c(noche ? 'luna' : 'sol', 'Despejado' + nb);
