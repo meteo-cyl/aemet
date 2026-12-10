@@ -105,6 +105,35 @@ jobs:
           node scripts/avisos.mjs
           python3 scripts/avisos_hosting.py subir /tmp/avisos
 
+      # Previsión automática de Hacinas para el recuadro de «Datos actuales» de Meteohacinas
+      # (scripts/prevision_hacinas.mjs): tormenta, nieve con su cota, helada y rachas, como mucho cada ~3 h. Va a la
+      # rama «hacinas» (hacinas.json, sin historial) y Meteohacinas la lee de ahí. Necesita el sondeo.js del visor: el
+      # que ya bajaron los avisos o, si no, se baja del hosting igual que ellos.
+      - name: Previsión automática de Hacinas
+        continue-on-error: true
+        timeout-minutes: 3
+        env:
+          VISOR_PASSWORD: ${{ secrets.VISOR_PASSWORD }}
+          FTP_HOST: ${{ secrets.FTP_HOST }}
+          FTP_USER: ${{ secrets.FTP_USER }}
+          FTP_PASSWORD: ${{ secrets.FTP_PASSWORD }}
+          FTP_DIR: ${{ vars.FTP_DIR }}
+          PIP_DISABLE_PIP_VERSION_CHECK: "1"
+        run: |
+          node scripts/prevision_hacinas.mjs --toca || exit 0
+          if [ ! -f /tmp/avisos/sondeo.js ]; then
+            python3 -c "import cryptography" 2>/dev/null || python3 -m pip install -q --user --break-system-packages --only-binary=:all: "cryptography>=42"
+            python3 scripts/avisos_hosting.py bajar /tmp/avisos
+          fi
+          node scripts/prevision_hacinas.mjs /tmp/avisos/sondeo.js /tmp/hacinas
+          cd /tmp/hacinas
+          git init -q -b hacinas
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add -A
+          git commit -q -m "Previsión de Hacinas $(date -u +%Y-%m-%dT%H:%MZ)"
+          git push -q --force "https://x-access-token:${{ github.token }}@github.com/${{ github.repository }}.git" hacinas
+
       - name: Guardar en la rama datos
         run: |
           mkdir -p /tmp/rama/datos && cp -r datos/redes datos/series /tmp/rama/datos/

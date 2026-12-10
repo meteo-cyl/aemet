@@ -1,0 +1,145 @@
+/* Previsión automática de Hacinas para el recuadro de «Datos actuales» de Meteohacinas: riesgo de tormenta, de
+ * nieve (con la cota de nieve eficiente, donde cuaja), helada y rachas, por franjas de 6 h, de hoy a 4 días.
+ *
+ *   - AROME 2,5 km (unas 46 h) y, después, ARPEGE, de Météo-France por Open-Meteo, con niveles de presión: cada hora,
+ *     el sondeo previsto se analiza con el js/sondeo.js del visor (el mismo «tipo de peligro» que los avisos por
+ *     Telegram y la cota de nieve del termómetro húmedo).
+ *   - Rayos previstos del HARMONIE-AROME de AEMET (rama «hrayos» de este repositorio).
+ *
+ * Escala propia (0 nada, 1 bajo, 2 moderado, 3 alto), distinta de los avisos de AEMET:
+ *   tormenta  1 TSTM, 2 MRGL, 3 SLGT o más (sondeo.js); los rayos previstos suben al menos a 1 (desde el tramo 1 de
+ *             11), 2 (desde el 3) o 3 (desde el 6)
+ *   nieve     1 si precipita con la cota eficiente a menos de 300 m sobre Hacinas o cae algo de nieve; 2 desde 1 cm;
+ *             3 desde 5 cm (en la franja o en el día)
+ *   helada    1 mínima de 0 °C o menos, 2 de −3 °C o menos, 3 de −6 °C o menos
+ *   rachas    1 desde 50 km/h, 2 desde 70, 3 desde 90
+ *
+ * Se rehace como mucho cada ~3 h (mira la hora de la que hay publicada) y se publica en la rama «hacinas»
+ * (hacinas.json, sin historial). Meteohacinas lo lee de ahí: no gasta cupo de Open-Meteo por visita.
+ *
+ * Uso:  node scripts/prevision_hacinas.mjs --toca                         sale bien (0) si toca rehacerla, si no 1
+ *       node scripts/prevision_hacinas.mjs <sondeo.js> <carpeta de salida>  la hace y deja <carpeta>/hacinas.json
+ * Para probar sin gastar cupo: PREV_AROME y PREV_ARPEGE con ficheros de respuesta de Open-Meteo.
+ */
+import fs from 'node:fs';
+import vm from 'node:vm';
+import zlib from 'node:zlib';
+
+const [, , SONDEO, SALIDA] = process.argv;
+const PUBLICADO = 'https://raw.githubusercontent.com/meteo-cyl/aemet/hacinas/hacinas.json';
+const HRAYOS = process.env.PREV_HRAYOS || 'https://raw.githubusercontent.com/meteo-cyl/aemet/hrayos/datos/hrayos';
+const LAT = 41.98514, LON = -3.28709, ALTITUD = 1000;   // la estación de Hacinas
+const CADA = 170 * 60e3;   // ~3 h
+const TZ = 'Europe/Madrid', H = 3600e3, DIAS = 4;
+const TODOS = [1000, 950, 925, 900, 850, 800, 750, 700, 650, 600, 550, 500, 450, 400, 350, 300, 250, 200, 150, 100];
+const SUPERFICIE = ['temperature_2m', 'dew_point_2m', 'relative_humidity_2m', 'precipitation', 'snowfall', 'wind_speed_10m',
+  'wind_direction_10m', 'wind_gusts_10m', 'pressure_msl', 'surface_pressure', 'cape'];
+const MODELOS = [['AROME', 'meteofrance_arome_france', 60, 'PREV_AROME'], ['ARPEGE', 'meteofrance_arpege_europe', 102, 'PREV_ARPEGE']];
+
+const dia = ms => new Intl.DateTimeFormat('en-CA', { timeZone: TZ, year: 'numeric', month: '2-digit', day: '2-digit' }).format(ms);
+const horaDe = ms => Number(new Intl.DateTimeFormat('es-ES', { timeZone: TZ, hour: '2-digit', hourCycle: 'h23' }).format(ms));
+const r1 = x => Math.round(x * 10) / 10;
+
+async function bajar(url, binario = false) {
+  const r = await fetch(url, { headers: { 'User-Agent': 'visor-meteo-cyl (proyecto personal sin animo de lucro)' } });
+  if (!r.ok) throw new Error(`HTTP ${r.status} (${url.split('?')[0]})`);
+  return binario ? Buffer.from(await r.arrayBuffer()) : r.json();
+}
+
+/* Hora a hora con un modelo: {t (s): {...}}, o {} si falla. */
+async function horas(S, [nombre, id, n, prueba]) {
+  const niveles = TODOS.flatMap(p => ['temperature', 'dew_point', 'wind_speed', 'wind_direction', 'geopotential_height'].map(v => `${v}_${p}hPa`));
+  const q = new URLSearchParams({ latitude: LAT, longitude: LON, models: id, hourly: [...SUPERFICIE, ...niveles].join(','),
+    timeformat: 'unixtime', forecast_hours: n, past_hours: 0 });
+  let d;
+  try {
+    d = process.env[prueba] ? JSON.parse(fs.readFileSync(process.env[prueba], 'utf8')) : await bajar(`https://api.open-meteo.com/v1/forecast?${q}`);
+  } catch (e) { console.log(`${nombre}: ${e.message}`); return {}; }
+  const h = d.hourly, out = {};
+  h.time.forEach((t, i) => {
+    if (h.temperature_2m[i] === null) return;
+    let ind = null;
+    try { ind = S.analizar(S.perfil(h, i, TODOS, d.elevation)); } catch { /* hora sin perfil */ }
+    out[t] = {
+      modelo: nombre, t: h.temperature_2m[i], lluvia: h.precipitation[i] ?? 0, nieve: h.snowfall[i] ?? 0, racha: h.wind_gusts_10m[i] ?? 0,
+      tormenta: ind ? ind.peligro.n : 0, cape: ind ? Math.round(ind.mu.cape || 0) : 0,
+      cotaEf: ind && ind.cotaEficiente !== null ? Math.round(d.elevation + ind.cotaEficiente) : null,
+    };
+  });
+  console.log(`${nombre}: ${Object.keys(out).length} horas`);
+  return out;
+}
+
+/* Rayos previstos en Hacinas, en la hora que empieza en t: {t (s): tramo 1-11}. */
+async function rayos() {
+  try {
+    const ind = await bajar(`${HRAYOS}/indice.json`);
+    const b = JSON.parse(zlib.gunzipSync(await bajar(`${HRAYOS}/rayos.bin`, true)).toString('utf8'));
+    if (b.pasada !== ind.pasada) throw new Error('a medio actualizar');
+    const R = b.rejilla, q = Math.round((LAT - R.lat0) / R.paso) * R.cols + Math.round((LON - R.lon0) / R.paso), out = {};
+    b.h1.t.forEach((t, i) => {
+      const r = b.h1.r[i] || [];
+      for (let j = 0; j < r.length; j += 3) if (q >= r[j] && q < r[j] + r[j + 1]) out[t - 3600] = r[j + 2];
+    });
+    return { pasada: ind.pasada, h: out };
+  } catch (e) { console.log(`Rayos previstos: ${e.message}`); return { pasada: null, h: {} }; }
+}
+
+const nivTormenta = (n, k) => Math.max(n >= 3 ? 3 : n, k >= 6 ? 3 : k >= 3 ? 2 : k >= 1 ? 1 : 0);
+const nivRacha = v => (v >= 90 ? 3 : v >= 70 ? 2 : v >= 50 ? 1 : 0);
+const nivHelada = v => (v <= -6 ? 3 : v <= -3 ? 2 : v <= 0 ? 1 : 0);
+const nivNieve = (cm, fria) => (cm >= 5 ? 3 : cm >= 1 ? 2 : cm > 0 || fria ? 1 : 0);
+
+function resumen(hs) {
+  if (!hs.length) return { vacia: true };
+  const precip = hs.filter(h => h.lluvia >= 0.2), cotas = precip.map(h => h.cotaEf).filter(v => v !== null);
+  const cm = hs.reduce((s, h) => s + h.nieve, 0), tmin = Math.min(...hs.map(h => h.t)), racha = Math.max(...hs.map(h => h.racha));
+  const tn = Math.max(...hs.map(h => h.tormenta)), rk = Math.max(...hs.map(h => h.rayos));
+  return {
+    modelo: [...new Set(hs.map(h => h.modelo))].join('+'),
+    tormenta: nivTormenta(tn, rk), sondeo: tn, rayos: rk, cape: Math.max(...hs.map(h => h.cape)),
+    nieve: nivNieve(cm, precip.some(h => h.cotaEf !== null && h.cotaEf <= ALTITUD + 300)), nieve_cm: r1(cm),
+    cota: cotas.length ? Math.round(Math.min(...cotas) / 50) * 50 : null,
+    lluvia: r1(hs.reduce((s, h) => s + h.lluvia, 0)),
+    helada: nivHelada(tmin), tmin: r1(tmin), tmax: r1(Math.max(...hs.map(h => h.t))),
+    racha: Math.round(racha), viento: nivRacha(racha),
+  };
+}
+
+/* ¿Toca rehacerla? Si la publicada tiene menos de ~3 h, no (así no se baja sondeo.js ni se gasta cupo cada 10 min). */
+async function toca() {
+  const antes = await bajar(PUBLICADO).catch(() => null);
+  if (antes && Date.now() - Date.parse(antes.generado) < CADA) { console.log(`Previsión de Hacinas: la publicada es de ${antes.generado}; todavía no toca`); return false; }
+  return true;
+}
+
+async function main() {
+  const ahora = Date.now();
+  const ctx = vm.createContext({ console, window: { devicePixelRatio: 1 } });
+  vm.runInContext(`${fs.readFileSync(SONDEO, 'utf8')}\n;globalThis.Sondeo = Sondeo;`, ctx);
+  const S = ctx.Sondeo;
+  const [ar, ap] = [await horas(S, MODELOS[0]), await horas(S, MODELOS[1])], ry = await rayos();
+  const desde = Math.floor(ahora / H) * 3600;
+  const todas = [...new Set([...Object.keys(ar), ...Object.keys(ap)].map(Number))].filter(t => t >= desde).sort((a, z) => a - z);
+  if (todas.length < 24) throw new Error('ni AROME ni ARPEGE: no se publica');
+  const dias = new Map();
+  for (const t of todas) {
+    const x = ar[t] || ap[t], ms = t * 1000, d = dia(ms), hr = horaDe(ms);
+    if (!dias.has(d)) dias.set(d, { fecha: d, franjas: [[], [], [], []] });
+    dias.get(d).franjas[Math.floor(hr / 6)].push({ ...x, hr, rayos: ry.h[t] || 0 });
+  }
+  const salida = {
+    sitio: 'Hacinas', altitud: ALTITUD, generado: new Date(ahora).toISOString(), rayos: ry.pasada,
+    fuentes: 'AROME y ARPEGE de Météo-France por Open-Meteo (CC BY 4.0); rayos previstos del HARMONIE-AROME, © AEMET',
+    dias: [...dias.values()].slice(0, DIAS).map(D => {
+      const hs = D.franjas.flat();
+      return { fecha: D.fecha, desde: Math.min(...hs.map(h => h.hr)), ...resumen(hs),
+        franjas: D.franjas.map((f, k) => ({ de: k * 6, a: k * 6 + 6, ...resumen(f) })) };
+    }),
+  };
+  fs.mkdirSync(SALIDA, { recursive: true });
+  fs.writeFileSync(`${SALIDA}/hacinas.json`, JSON.stringify(salida));
+  console.log(`Previsión de Hacinas: ${salida.dias.map(d => `${d.fecha} T${d.tormenta} N${d.nieve} H${d.helada} R${d.viento}`).join(' · ')}`);
+}
+
+(process.argv[2] === '--toca' ? toca().then(si => { process.exitCode = si ? 0 : 1; }) : main()).catch(e => { console.log(`Previsión de Hacinas: ${e.message}`); process.exitCode = 1; });
