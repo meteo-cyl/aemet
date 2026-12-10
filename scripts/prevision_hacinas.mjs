@@ -14,9 +14,10 @@
  *
  * Escala propia (0 nada, 1 bajo, 2 moderado, 3 alto), distinta de los avisos de AEMET:
  *   tormenta  1 TSTM, 2 MRGL, 3 SLGT o más (sondeo.js); los rayos previstos suben al menos a 1 (desde el tramo 1 de
- *             11), 2 (desde el 3) o 3 (desde el 6)
- *   nieve     con el ensemble: 1, 2 o 3 si el 10, 30 o 60 % de los escenarios dan nieve que cuaja (1 mm de agua en el
- *             día, 0,5 en una franja). Sin ensemble, con el determinista: 1 si precipita con la cota eficiente a menos de
+ *             11), 2 (desde el 3) o 3 (desde el 6). Además va «sondeo» (0-5: nada, TSTM, MRGL, SLGT, ENH, MDT, la escala
+ *             del SPC que da sondeo.js) y «rayos» (tramo 0-11 del HARMONIE), para enseñarlos por separado.
+ *   nieve     con el ensemble (cm de nieve que cuaja en Hacinas): 3 si P(>5 cm) ≥ 30 % o P(>10 cm) ≥ 10 %; 2 si
+ *             P(>1 cm) ≥ 30 % o P(>5 cm) ≥ 10 %; 1 si P(>1 cm) ≥ 10 % o el 10 % de escenarios dan algo que cuaja. Sin ensemble, con el determinista: 1 si precipita con la cota eficiente a menos de
  *             300 m sobre Hacinas o cae algo de nieve; 2 desde 1 cm; 3 desde 5 cm
  *   helada    1 mínima de 0 °C o menos, 2 de −3 °C o menos, 3 de −6 °C o menos
  *   rachas    1 desde 50 km/h, 2 desde 70, 3 desde 90 (la racha normal del ensemble; la alta, un nivel menos)
@@ -160,7 +161,8 @@ async function ensemble(S) {
   const pos = new Map(h.time.map((t, i) => [t, i]));
   const hora = suf.map(m => h.time.map((t, i) => {
     const pr = v('precipitation', m, i) ?? 0, cota = pr >= 0.1 ? cotaEf(m, i) : null;
-    return { pr, sn: v('snowfall', m, i) ?? 0, cuaja: cota !== null && cota <= ALTITUD ? pr : 0, racha: v('wind_gusts_10m', m, i) ?? 0, cota };
+    const cuaja = cota !== null && cota <= ALTITUD;   // a esa hora la nieve cuaja en Hacinas
+    return { pr, sn: v('snowfall', m, i) ?? 0, cuaja: cuaja ? pr : 0, ncuaja: cuaja ? v('snowfall', m, i) ?? 0 : 0, racha: v('wind_gusts_10m', m, i) ?? 0, cota };
   }));
   const pct = (a, p) => { const s = [...a].sort((x, y) => x - y); return s[Math.min(s.length - 1, Math.floor(p / 100 * s.length))]; };
   console.log(`ECMWF ENS: ${suf.length} escenarios`);
@@ -169,7 +171,7 @@ async function ensemble(S) {
     if (!ix.length || ix.length < ts.length / 2) return null;
     const por = hora.map(hs => {
       const x = ix.map(i => hs[i]), cotas = x.map(y => y.cota).filter(c => c !== null);
-      return { lluvia: x.reduce((s, y) => s + y.pr, 0), nieve: x.reduce((s, y) => s + y.sn, 0), cuaja: x.reduce((s, y) => s + y.cuaja, 0),
+      return { lluvia: x.reduce((s, y) => s + y.pr, 0), nieve: x.reduce((s, y) => s + y.ncuaja, 0), cuaja: x.reduce((s, y) => s + y.cuaja, 0),
         racha: Math.max(...x.map(y => y.racha)), cota: cotas.length ? Math.min(...cotas) : null };
     });
     const n = por.length, prob = f => Math.round(100 * por.filter(f).length / n), cotas = por.map(x => x.cota).filter(c => c !== null);
@@ -177,6 +179,9 @@ async function ensemble(S) {
     return {
       p_lluvia: prob(x => x.lluvia >= umbral), lluvia_p50: r1(pct(por.map(x => x.lluvia), 50)), lluvia_p90: r1(pct(por.map(x => x.lluvia), 90)),
       p_cuaja: prob(x => x.cuaja >= umbral), nieve_p50: r1(pct(por.map(x => x.nieve), 50)), nieve_p90: r1(pct(por.map(x => x.nieve), 90)),
+      // Probabilidad (% de escenarios) de pasar de cada umbral: lluvia en l/m², nieve que cuaja en Hacinas en cm
+      p_ll: Object.fromEntries([5, 10, 20].map(u => [u, prob(x => x.lluvia > u)])),
+      p_nv: Object.fromEntries([1, 5, 10].map(u => [u, prob(x => x.nieve > u)])),
       cota: cotas.length >= 5 ? Math.round(pct(cotas, 50) / 50) * 50 : null,
       racha_p50: Math.round(pct(por.map(x => x.racha), 50)), racha_p90: Math.round(pct(por.map(x => x.racha), 90)),
     };
@@ -185,9 +190,11 @@ async function ensemble(S) {
 
 /* Lluvia, nieve y rachas con el ensemble, encima de lo del determinista (si no hay ensemble, se queda lo del determinista). */
 const nivProb = p => (p >= 60 ? 3 : p >= 30 ? 2 : p >= 10 ? 1 : 0);
+// Nieve con el ensemble: alto si es fácil pasar de 5 cm, moderado si es fácil pasar de 1 cm (o posible de 5), bajo si es posible algo
+const nivNieveEns = e => (e.p_nv[5] >= 30 || e.p_nv[10] >= 10 ? 3 : e.p_nv[1] >= 30 || e.p_nv[5] >= 10 ? 2 : e.p_nv[1] >= 10 || e.p_cuaja >= 10 ? 1 : 0);
 function conEnsemble(r, e) {
   if (!e || r.vacia) return r;
-  return { ...r, ens: e, lluvia: e.lluvia_p50, nieve: nivProb(e.p_cuaja), nieve_cm: e.nieve_p50, cota: e.cota,
+  return { ...r, ens: e, lluvia: e.lluvia_p50, nieve: nivNieveEns(e), nieve_cm: e.nieve_p50, cota: e.cota,
     racha: e.racha_p50, racha_max: e.racha_p90, viento: Math.max(nivRacha(e.racha_p50), nivRacha(e.racha_p90) - 1) };
 }
 
@@ -202,8 +209,8 @@ async function rayos() {
       const r = b.h1.r[i] || [];
       for (let j = 0; j < r.length; j += 3) if (q >= r[j] && q < r[j] + r[j + 1]) out[t - 3600] = r[j + 2];
     });
-    return { pasada: ind.pasada, h: out };
-  } catch (e) { console.log(`Rayos previstos: ${e.message}`); return { pasada: null, h: {} }; }
+    return { pasada: ind.pasada, h: out, hasta: Math.max(...b.h1.t) - 3600 };   // la última hora (empieza en) que cubre
+  } catch (e) { console.log(`Rayos previstos: ${e.message}`); return { pasada: null, h: {}, hasta: null }; }
 }
 
 const nivTormenta = (n, k) => Math.max(n >= 3 ? 3 : n, k >= 6 ? 3 : k >= 3 ? 2 : k >= 1 ? 1 : 0);
@@ -253,6 +260,7 @@ async function main() {
   }
   const salida = {
     sitio: 'Hacinas', altitud: ALTITUD, generado: new Date(ahora).toISOString(), rayos: ry.pasada,
+    rayos_hasta: ry.hasta ? new Date(ry.hasta * 1000).toISOString() : null,
     fuentes: 'AROME, AROME HD y ARPEGE de Météo-France y ECMWF (IFS y ensemble) por Open-Meteo (CC BY 4.0); rayos previstos del HARMONIE-AROME, © AEMET',
     correccion: { desde: CORR.desde, hasta: CORR.hasta },
     dias: [...dias.values()].slice(0, DIAS).map(D => {
