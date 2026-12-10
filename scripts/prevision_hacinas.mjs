@@ -230,14 +230,16 @@ function cieloDelDia(D, nub, ens, tormentaProbable) {
   const hs = (dia.length ? dia : ts).map(t => nub[t]).filter(Boolean);
   const noche = !dia.length;
   const pocas = hs.length < Math.min(6, (dia.length ? dia : ts).length);   // el AROME HD no cubre bastante del día
-  // Nubosidad total: capas que se solapan al azar; las altas cuentan algo menos (velos que dejan pasar el sol)
-  const tot = hs.map(x => 100 - (100 - x.baja) * (100 - x.media) * (100 - 0.6 * x.alta) / 1e4);
+  // Lo que tapa el sol: nubes bajas y medias (capas que se solapan al azar). Las altas no cuentan: suelen ser cirros
+  // que dejan el día soleado (10/12/2026: cirros al 100 % en el modelo, día de sol en Hacinas). Solo se nombran.
+  const tot = hs.map(x => 100 - (100 - x.baja) * (100 - x.media) / 100);
   const media = tot.reduce((s, x) => s + x, 0) / tot.length;
+  const altas = hs.reduce((s, x) => s + x.alta, 0) / (hs.length || 1);
   const niebla = hs.filter(x => x.niebla).length, nieblaMan = ts.filter(t => { const hr = horaDe(t * 1000); return hr >= 5 && hr <= 11 && nub[t]?.niebla; }).length;
   // Si el AROME HD no llega al final del día, se dice hasta qué hora es (las precipitaciones, del ensemble, sí llegan)
   const cubiertas = (dia.length ? dia : ts).filter(t => nub[t]);
   const hasta = cubiertas.length < (dia.length ? dia : ts).length && cubiertas.length ? ` (hasta las ${horaDe(Math.max(...cubiertas) * 1000) + 1} h)` : '';
-  const c = (icono, txt, conHasta = true) => ({ icono, txt: txt + (conHasta ? hasta : ''), nubes: pocas ? null : Math.round(media), niebla_h: niebla });
+  const c = (icono, txt, conHasta = true) => ({ icono, txt: txt + (conHasta ? hasta : ''), nubes: pocas ? null : Math.round(media), altas: pocas ? null : Math.round(altas), niebla_h: niebla });
   if (tormentaProbable) return c('tormenta', 'Tormentas', false);
   if (ens && ens.p_nv && ens.p_nv[1] >= 50) return c('nieve', 'Nieve', false);
   if (ens && ens.p_lluvia >= 60) return c('lluvia', 'Lluvia', false);
@@ -245,6 +247,7 @@ function cieloDelDia(D, nub, ens, tormentaProbable) {
   if (ens && ens.p_lluvia >= 30) return c(noche ? 'nube' : 'chubasco', 'Posible lluvia');
   if (niebla >= hs.length / 2) return c('niebla', 'Niebla');
   const nb = nieblaMan >= 3 ? ', nieblas por la mañana' : '';
+  if (media < 20 && altas >= 40) return c(noche ? 'luna' : 'sol_velo', (noche ? 'Despejado, con nubes altas' : 'Sol con nubes altas') + nb);
   if (media < 20) return c(noche ? 'luna' : 'sol', 'Despejado' + nb);
   if (media < 50) return c(noche ? 'luna_nube' : 'sol_nube', 'Poco nuboso' + nb);
   if (media < 80) return c('nube', 'Nuboso' + nb);
