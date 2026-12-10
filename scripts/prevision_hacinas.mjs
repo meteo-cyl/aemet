@@ -107,10 +107,10 @@ async function temperaturas() {
     hourly: 'temperature_2m,wind_gusts_10m,wind_direction_10m', forecast_hours: 60, past_hours: 0 })}`, 'PREV_HD');
   const ifs = await pedir('ECMWF IFS', `https://api.open-meteo.com/v1/forecast?${new URLSearchParams({ ...base, models: 'ecmwf_ifs025',
     hourly: 'temperature_2m,cloud_cover,wind_speed_10m', forecast_days: 4, past_days: 1 })}`, 'PREV_IFS');
-  const crudo = {}, tipo = {};
+  const crudo = {}, tipo = {}, ifsT = {};
   if (ifs) ifs.hourly.time.forEach((t, i) => {
     const v = ifs.hourly.temperature_2m[i];
-    if (v !== null) crudo[t] = { t: v, modelo: 'ecmwf' };
+    if (v !== null) { crudo[t] = { t: v, modelo: 'ecmwf' }; ifsT[t] = v; }
     const d = dia(t * 1000), hr = horaDe(t * 1000), per = hr <= 8 ? 'noche' : hr >= 11 && hr <= 17 ? 'dia' : null;
     if (!per || ifs.hourly.cloud_cover[i] === null) return;
     (tipo[d] ??= { noche: { c: [], v: [] }, dia: { c: [], v: [] } })[per].c.push(ifs.hourly.cloud_cover[i]);
@@ -133,17 +133,25 @@ async function temperaturas() {
     }
     clase[d] = c;
   }
-  // Peso de cada corrección según la hora: la de la noche, de 0 a 8 h y la mitad de 21 a 23 h (la noche que empieza);
-  // la del día, de 11 a 17 h y la mitad a las 10 y a las 18 h.
+  // La corrección se reparte por las 24 horas sin escalones: la de la noche entera de 0 a 8 h, la del día entera
+  // de 11 a 17 h, y entre medias pasa poco a poco de una a otra (de 8 a 11 h, a la del día; de 17 a 24 h, a la de
+  // la noche siguiente). Así la curva hora a hora no pega saltos y la mínima y la máxima llevan su corrección entera.
   const out = {};
   for (const [t, x] of Object.entries(crudo)) {
     const ms = t * 1000, d = dia(ms), hr = horaDe(ms), sig = dia(ms + 24 * H);
-    let c = 0;
-    if (hr <= 8) c += clase[d]?.noche?.[x.modelo] ?? 0;
-    if (hr >= 21) c += 0.5 * (clase[sig]?.noche?.[x.modelo] ?? 0);
-    if (hr >= 11 && hr <= 17) c += clase[d]?.dia?.[x.modelo] ?? 0;
-    if (hr === 10 || hr === 18) c += 0.5 * (clase[d]?.dia?.[x.modelo] ?? 0);
-    out[t] = { t: r1(x.t + c), crudo: x.t, modelo: x.modelo };
+    const cn = clase[d]?.noche?.[x.modelo] ?? 0, cd = clase[d]?.dia?.[x.modelo] ?? cn;
+    const cn2 = clase[sig]?.noche?.[x.modelo] ?? cn;
+    const c = hr <= 8 ? cn : hr < 11 ? cn + (cd - cn) * (hr - 8) / 3 : hr <= 17 ? cd : cd + (cn2 - cd) * (hr - 17) / 7;
+    out[t] = { t: r1(x.t + c), crudo: x.t, modelo: x.modelo, c };
+  }
+  // El cambio de modelo (AROME HD hasta el final del segundo día, el europeo el tercero) tampoco puede dar un
+  // escalón: de 17 a 24 h del segundo día se pasa poco a poco del AROME HD al europeo, los dos ya corregidos.
+  for (const [t, x] of Object.entries(out)) {
+    const ms = t * 1000, hr = horaDe(ms);
+    if (x.modelo !== 'arome_hd' || hr <= 17 || dia(ms + 24 * H) !== TERCERO || ifsT[t] === undefined) continue;
+    const d = dia(ms), cn = clase[d]?.noche?.ecmwf ?? 0, cd = clase[d]?.dia?.ecmwf ?? cn, cn2 = clase[TERCERO]?.noche?.ecmwf ?? cn;
+    const ce = cd + (cn2 - cd) * (hr - 17) / 7, w = (hr - 17) / 7;
+    x.t = r1((1 - w) * x.t + w * (ifsT[t] + ce));
   }
   console.log(`Temperatura: ${Object.values(out).filter(x => x.modelo === 'arome_hd').length} h de AROME HD y ${Object.values(out).filter(x => x.modelo === 'ecmwf').length} h de ECMWF IFS, corregidas`);
   return { h: out, clase, racha };
