@@ -87,6 +87,7 @@ class Cliente:
         self.turno = threading.Lock()
         self.siguiente = 0.0
         self.avisado = 0.0
+        self.explicado = False   # el texto del «sin cupo» de Météo-France, solo la primera vez
 
     def renovar(self, viejo=None):
         with self.cerrojo:
@@ -140,6 +141,9 @@ class Cliente:
             if ahora - bloqueado >= 120 and ahora - self.avisado >= 300:   # solo los bloqueos largos, y poco
                 self.avisado = ahora
                 print(f"  Météo-France: {motivo} desde hace {int(ahora - bloqueado) // 60} min; se sigue esperando", flush=True)
+                if not self.explicado:   # qué cupo es (por minuto, por hora…): lo dice su respuesta
+                    self.explicado = True
+                    print(f"    (lo que contesta: {ultimo[:300]})", flush=True)
             self.frenar(segundos)
             return True
 
