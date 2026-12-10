@@ -1,7 +1,7 @@
 /* Avisos por Telegram, cada persona con lo que elige en el panel «🔔 Avisos» del visor (sitio, qué avisos y umbrales):
  *
  *   ⛈️ Tormentas: el «tipo de peligro» del sondeo de AROME o de ARPEGE (Open-Meteo), hora a hora, con las mismas
- *      reglas que el visor (su js/sondeo.js: TSTM, 1/5 MRGL, 2/5 SLGT, 3/5 ENH, 4/5 MDT), hoy (lo que queda) y
+ *      reglas que el visor (su js/sondeo.js: TSTM, 1/5 MRGL, 2/5 SLGT, 3/5 ENH, 4/5 MDT, 5/5 HIGH), hoy (lo que queda) y
  *      mañana. Cada uno elige: AROME (y ARPEGE donde AROME no llega), solo ARPEGE, o los dos (cuenta el peor). Cada
  *      sitio y modelo se mira una vez por hora.
  *   ⚡ Rayos previstos por el HARMONIE-AROME de AEMET (rama «hrayos»; lo mismo que el meteograma del visor):
@@ -47,7 +47,7 @@ const ENS = { pearome: 'PE-AROME', ecmwf: 'ECMWF ENS', gfs: 'GFS ENS' };
 const ENS_ID = { ecmwf: 'ecmwf_ifs025', gfs: 'gfs_seamless' };
 const ENS_DE = { pearome: ['pearome'], ecmwf: ['ecmwf'], ambos: ['pearome', 'ecmwf'], todos: ['pearome', 'ecmwf', 'gfs'] };
 const MODELOS = { arome: ['AROME', 'meteofrance_arome_france'], arpege: ['ARPEGE', 'meteofrance_arpege_europe'] };
-const NIVELES = ['', 'TSTM (tormentas no severas)', '1/5 MRGL (riesgo marginal)', '2/5 SLGT (riesgo leve)', '3/5 ENH (riesgo aumentado)', '4/5 MDT (riesgo moderado)'];
+const NIVELES = ['', 'TSTM (tormentas no severas)', '1/5 MRGL (riesgo marginal)', '2/5 SLGT (riesgo leve)', '3/5 ENH (riesgo aumentado)', '4/5 MDT (riesgo moderado)', '5/5 HIGH (riesgo alto)'];
 
 const TZ = 'Europe/Madrid';
 const dia = ms => new Intl.DateTimeFormat('en-CA', { timeZone: TZ, year: 'numeric', month: '2-digit', day: '2-digit' }).format(ms);
