@@ -61,8 +61,9 @@ BLOQUE = 5
 HORAS_MIN = 48        # una pasada con menos horas que esto se da por incompleta (aún saliendo; enteras llegan a 51 h)
 HILOS = 4             # Météo-France tarda en contestar (el 9/12, ~12 s cada una): con 2 no se llegaba al límite
                       # de LIMITE y la descarga pasaba de la hora (se cortaba). LIMITE sigue mandando.
-LIMITE = 10 / 60      # (desde el 9/12, más despacio: 10 por minuto, bien por debajo de su cupo; ~650 peticiones,
-                      # algo más de una hora, y no importa que tarde) peticiones por segundo como mucho: el cupo es POR MINUTO y más bajo que los 900 de la
+LIMITE = 5 / 60       # (desde el 10/12, 5 por minuto: a 10 por minuto Météo-France frenaba tanto con «sin cupo»
+                      # que se quedaba en ~2 por minuto y la pasada no cabía en las 3 h; a 5, ~650 peticiones son
+                      # algo más de 2 h si no frena, y lo que no quepa lo sigue el intento siguiente) peticiones por segundo como mucho: el cupo es POR MINUTO y más bajo que los 900 de la
                       # suscripción (lo pone un servidor interno de Météo-France). El 8/12, a 2 por segundo, la mitad
                       # dio «You have exceeded your quota… after <el minuto siguiente>», y a 45 por minuto salieron
                       # de media 21 (esperando al minuto siguiente): unas 21 por minuto, y si salta, se espera (pedir)
@@ -339,7 +340,7 @@ def main():
           + (f"; {total - len(tareas)} ya estaban" if total > len(tareas) else "") + ")…")
     with ThreadPoolExecutor(HILOS) as hilos:
         for i, _ in enumerate(hilos.map(una, tareas), 1):
-            if i % 50 == 0:   # unos 5 min a 10 por minuto, para ver cómo va
+            if i % 50 == 0:   # unos 10 min a 5 por minuto, para ver cómo va
                 hechas = total - len(tareas) + i
                 print(f"  {hechas}/{total} ({100 * hechas // total} %) en {(time.time() - t0) / 60:.0f} min"
                       f" ({len(fallos)} fallos)", flush=True)
