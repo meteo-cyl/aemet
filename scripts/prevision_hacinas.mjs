@@ -14,7 +14,9 @@
  *   - Nubosidad (bajas, medias, altas): AROME HD hoy y mañana (ve bien las nieblas del valle); el tercer día, el ECMWF IFS.
  *     Niebla: nubes bajas del 80 % o más con la humedad a 2 m del 97 % o más. Con ella, las probabilidades de lluvia y
  *     nieve y la tormenta, un icono y un texto por día («cielo»).
- *   - Lluvia, nieve y rachas con el ensemble del ECMWF (51 escenarios): cuántos dan nieve que cuaja en Hacinas (con la
+ *   - Rachas y su dirección: AROME HD hoy y mañana (la racha más fuerte del día o de la franja); el tercer día, el
+ *     ensemble del ECMWF (lo normal y lo alto de los 51 escenarios). Si el AROME HD no cubre el día entero, el ensemble.
+ *   - Lluvia, nieve (y las rachas del tercer día) con el ensemble del ECMWF (51 escenarios): cuántos dan nieve que cuaja en Hacinas (con la
  *     cota eficiente de cada escenario), lo normal y lo alto de lluvia, nieve y rachas. Solo 3 días: corto plazo.
  *
  * Escala propia (0 nada, 1 bajo, 2 moderado, 3 alto), distinta de los avisos de AEMET:
@@ -102,7 +104,7 @@ const cielo = c => (c < 25 ? 'despejado' : c >= 70 ? 'cubierto' : 'nubes');
 async function temperaturas() {
   const base = { latitude: LAT, longitude: LON, timeformat: 'unixtime' };
   const hd = await pedir('AROME HD', `https://api.open-meteo.com/v1/forecast?${new URLSearchParams({ ...base, models: 'meteofrance_arome_france_hd',
-    hourly: 'temperature_2m', forecast_hours: 60, past_hours: 0 })}`, 'PREV_HD');
+    hourly: 'temperature_2m,wind_gusts_10m,wind_direction_10m', forecast_hours: 60, past_hours: 0 })}`, 'PREV_HD');
   const ifs = await pedir('ECMWF IFS', `https://api.open-meteo.com/v1/forecast?${new URLSearchParams({ ...base, models: 'ecmwf_ifs025',
     hourly: 'temperature_2m,cloud_cover,wind_speed_10m', forecast_days: 4, past_days: 1 })}`, 'PREV_IFS');
   const crudo = {}, tipo = {};
@@ -114,7 +116,12 @@ async function temperaturas() {
     (tipo[d] ??= { noche: { c: [], v: [] }, dia: { c: [], v: [] } })[per].c.push(ifs.hourly.cloud_cover[i]);
     tipo[d][per].v.push(ifs.hourly.wind_speed_10m[i] ?? 0);
   });
-  if (hd) hd.hourly.time.forEach((t, i) => { if (hd.hourly.temperature_2m[i] !== null && !esTercero(t)) crudo[t] = { t: hd.hourly.temperature_2m[i], modelo: 'arome_hd' }; });
+  const racha = {};   // rachas del AROME HD, hoy y mañana: {t: {r, dir}}
+  if (hd) hd.hourly.time.forEach((t, i) => {
+    if (esTercero(t)) return;
+    if (hd.hourly.temperature_2m[i] !== null) crudo[t] = { t: hd.hourly.temperature_2m[i], modelo: 'arome_hd' };
+    if (hd.hourly.wind_gusts_10m?.[i] != null) racha[t] = { r: hd.hourly.wind_gusts_10m[i], dir: hd.hourly.wind_direction_10m?.[i] ?? null };
+  });
   const media = a => a.reduce((s, x) => s + x, 0) / a.length;
   const clase = {};
   for (const [d, x] of Object.entries(tipo)) {
@@ -139,7 +146,7 @@ async function temperaturas() {
     out[t] = { t: r1(x.t + c), crudo: x.t, modelo: x.modelo };
   }
   console.log(`Temperatura: ${Object.values(out).filter(x => x.modelo === 'arome_hd').length} h de AROME HD y ${Object.values(out).filter(x => x.modelo === 'ecmwf').length} h de ECMWF IFS, corregidas`);
-  return { h: out, clase };
+  return { h: out, clase, racha };
 }
 
 /* Ensemble del ECMWF (51 escenarios), para lluvia, nieve y rachas. Devuelve resumir(horas): con esas horas (s),
@@ -220,8 +227,10 @@ function dirRacha(por) {
 
 function conEnsemble(r, e) {
   if (!e || r.vacia) return r;
-  return { ...r, ens: e, lluvia: e.lluvia_p50, nieve: nivNieveEns(e), nieve_cm: e.nieve_p50, cota: e.cota,
-    racha: e.racha_p50, racha_max: e.racha_p90, racha_dir: e.racha_dir, viento: Math.max(nivRacha(e.racha_p50), nivRacha(e.racha_p90) - 1) };
+  const x = { ...r, ens: e, lluvia: e.lluvia_p50, nieve: nivNieveEns(e), nieve_cm: e.nieve_p50, cota: e.cota };
+  if (r.racha_hd) return { ...x, racha_fuente: 'AROME HD' };   // hoy y mañana: la del AROME HD, tal cual
+  return { ...x, racha_fuente: 'ECMWF ENS', racha: e.racha_p50, racha_max: e.racha_p90, racha_dir: e.racha_dir,
+    viento: Math.max(nivRacha(e.racha_p50), nivRacha(e.racha_p90) - 1) };
 }
 
 /* Nubosidad hora a hora: AROME HD hoy y mañana; el tercer día, ECMWF IFS. {t (s): {baja, media, alta, niebla, m}} */
@@ -312,6 +321,7 @@ function resumen(hs) {
   const precip = hs.filter(h => h.lluvia >= 0.2), cotas = precip.map(h => h.cotaEf).filter(v => v !== null);
   const cm = hs.reduce((s, h) => s + h.nieve, 0), tmin = Math.min(...hs.map(h => h.t)), racha = Math.max(...hs.map(h => h.racha));
   const tn = Math.max(...hs.map(h => h.tormenta)), rk = Math.max(...hs.map(h => h.rayos));
+  const fuerte = hs.reduce((a, h) => (h.racha > a.racha ? h : a), hs[0]);   // la hora de la racha más fuerte
   return {
     modelo: [...new Set(hs.map(h => h.modelo))].join('+'),
     tormenta: nivTormenta(tn, rk), sondeo: tn, rayos: rk, cape: Math.max(...hs.map(h => h.cape)),
@@ -320,6 +330,8 @@ function resumen(hs) {
     lluvia: r1(hs.reduce((s, h) => s + h.lluvia, 0)),
     helada: nivHelada(tmin), tmin: r1(tmin), tmax: r1(Math.max(...hs.map(h => h.t))),
     racha: Math.round(racha), viento: nivRacha(racha),
+    // Rachas del AROME HD si cubre todas las horas (hoy y mañana); si no, las pone el ensemble (conEnsemble)
+    racha_hd: hs.every(h => h.rhd), racha_dir: fuerte.rdir ?? null,
   };
 }
 
@@ -345,6 +357,7 @@ async function main() {
     const x = { ...(esTercero(t) ? ap[t] : (ar[t] || ap[t])) }, ms = t * 1000, d = dia(ms), hr = horaDe(ms);
     if (!x.modelo) continue;   // el tercer día sin ARPEGE: esa hora no sale
     if (tc.h[t]) { x.t = tc.h[t].t; x.tcrudo = tc.h[t].crudo; x.tfuente = tc.h[t].modelo; }   // temperatura: AROME HD / ECMWF IFS corregidos
+    if (tc.racha[t]) { x.racha = tc.racha[t].r; x.rdir = tc.racha[t].dir; x.rhd = true; }       // racha: AROME HD hoy y mañana
     if (!dias.has(d)) dias.set(d, { fecha: d, franjas: [[], [], [], []] });
     dias.get(d).franjas[Math.floor(hr / 6)].push({ ...x, hr, ts: t, rayos: ry.h[t] || 0 });
   }
