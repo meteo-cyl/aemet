@@ -1,7 +1,7 @@
 # Ensemble de AROME (PE-AROME, Météo-France) para la pestaña «Ensembles» del visor: 25 miembros, unas 48 h, en
 # una rejilla de 0,1° sobre Castilla y León (scripts/descargar_pearome.py). Météo-France saca cuatro pasadas al
 # día (03, 09, 15 y 21 UTC), entera unas 4 h–4 h 20 después. Esto mira si hay una pasada nueva y, si la hay,
-# la descarga (más de 1 h), la guarda en la rama «pearome» y la sube cifrada al visor. Si no hay nada nuevo, acaba
+# la descarga (de 2 h 30 a más de 3 h), la guarda en la rama «pearome» y la sube cifrada al visor. Si no hay nada nuevo, acaba
 # en unos segundos.
 #
 # Sin programación de GitHub (no arrancaba): la lanza la tarea programada (cron) del hosting, que abre
@@ -33,7 +33,11 @@ jobs:
   pearome:
     runs-on: ubuntu-latest
     # El 9/12 la descarga pasó de 55 min (Météo-France contestaba muy despacio) y se cortaba a medias dos veces.
-    timeout-minutes: 180
+    # El 10/12, a 5 por minuto y con los «sin cupo», una pasada tarda de 2 h 30 a más de 3 h: con 3 h se cortaba
+    # (la de 13:50 UTC, al 40 %) y la de reserva de una hora después no arranca (ve que sigue la otra), así que lo
+    # bajado a medias se perdía al llegar la pasada siguiente. Repositorio público: puede durar hasta 6 h gratis.
+    # 340 min: lanzada a las 4 h 45 de su pasada, acaba antes de que se lance la siguiente (6 h después).
+    timeout-minutes: 340
     env:
       PYTHONUNBUFFERED: "1"
       PIP_DISABLE_PIP_VERSION_CHECK: "1"
@@ -72,10 +76,10 @@ jobs:
           key: pearome-parcial-${{ github.run_id }}
           restore-keys: pearome-parcial-
 
-      # 170 min y no 180: si se acaba el tiempo, que quede para guardar lo bajado a medias.
+      # 320 min y no 340: si se acaba el tiempo, que quede para guardar lo bajado a medias y subirlo.
       - name: Descargar PE-AROME
         if: ${{ !inputs.resubir }}
-        timeout-minutes: 170
+        timeout-minutes: 320
         env:
           METEOFRANCE_CLAVE: ${{ secrets.METEOFRANCE_CLAVE }}
         run: python3 scripts/descargar_pearome.py --anterior /tmp/anterior.json --parcial parcial/pearome.json.gz
