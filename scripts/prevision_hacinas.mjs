@@ -185,7 +185,18 @@ async function ensemble(S) {
   }));
   const pct = (a, p) => { const s = [...a].sort((x, y) => x - y); return s[Math.min(s.length - 1, Math.floor(p / 100 * s.length))]; };
   console.log(`ECMWF ENS: ${suf.length} escenarios`);
-  return function resumir(ts) {
+  // A qué hora empieza a llover o nevar en un periodo: la primera hora en que lo hace el 40 % de los escenarios o más
+  // (0,1 mm en la hora). {t, nieve: si la mayoría de los que dan algo dan nieve}, o null.
+  const inicio = ts => {
+    for (const t of [...ts].sort((a, z) => a - z)) {
+      const i = pos.get(t);
+      if (i === undefined) continue;
+      const con = hora.filter(hs => hs[i].pr >= 0.1);
+      if (con.length >= 0.4 * hora.length) return { t, nieve: con.filter(hs => hs[i].nieva > 0).length > con.length / 2 };
+    }
+    return null;
+  };
+  const resumir = function (ts) {
     const ix = ts.map(t => pos.get(t)).filter(i => i !== undefined);
     if (!ix.length || ix.length < ts.length / 2) return null;
     const por = hora.map(hs => {
@@ -209,6 +220,8 @@ async function ensemble(S) {
       ...dirRacha(por),
     };
   };
+  resumir.inicio = inicio;
+  return resumir;
 }
 
 /* Lluvia, nieve y rachas con el ensemble, encima de lo del determinista (si no hay ensemble, se queda lo del determinista). */
@@ -261,9 +274,10 @@ async function nubes() {
 /* El cielo de un día (o de lo que queda de él): icono y texto. De día (8 a 19 h) si quedan horas; si no, lo que queda.
  * Manda, por este orden: tormenta probable, nieve (la mitad de escenarios pasa de 1 cm), lluvia (60 % de escenarios
  * con 1 mm o más; del 30 %, «posible lluvia»), niebla (la mitad de las horas) y, si no, las nubes. */
-function cieloDelDia(D, nub, ens, tormenta, viento) {   // tormenta: 0 no se esperan, 1 posibles, 2 probables; viento: nivel 0-3
+// nocheF: para una franja de 6 h (no un día): true la madrugada y la noche (iconos de luna), false la mañana y la tarde
+function cieloDelDia(D, nub, ens, tormenta, viento, nocheF) {   // tormenta: 0 no se esperan, 1 posibles, 2 probables; viento: nivel 0-3
   const ts = D.franjas.flat().map(h => h.ts);
-  const dia = ts.filter(t => { const hr = horaDe(t * 1000); return hr >= 8 && hr <= 19; });
+  const dia = nocheF === undefined ? ts.filter(t => { const hr = horaDe(t * 1000); return hr >= 8 && hr <= 19; }) : (nocheF ? [] : ts);
   const hs = (dia.length ? dia : ts).map(t => nub[t]).filter(Boolean);
   const noche = !dia.length;
   const pocas = hs.length < Math.min(6, (dia.length ? dia : ts).length);   // el modelo no cubre bastante del día
@@ -392,9 +406,23 @@ async function main() {
         tmin_modelo: crudos.length ? r1(Math.min(...crudos)) : null, tmax_modelo: crudos.length ? r1(Math.max(...crudos)) : null };
       const e = f => (ens && f.length ? ens(f.map(h => h.ts)) : null);
       const r = conEnsemble(resumen(hs), e(hs));
+      const tor = x => (x.sondeo >= 1 ? 1 : 0) + (x.rayos > 0 ? 1 : 0);
+      // Hora (de España) en que empieza a llover o nevar, si empieza ya avanzado el periodo (2 h o más después de su
+      // comienzo): «desde las 20 h, aprox.», para que no se lea «lluvia» en todo el día
+      const empieza = f => {
+        const ini = ens && f.length && ens.inicio ? ens.inicio(f.map(h => h.ts)) : null;
+        if (!ini) return null;
+        const hr = horaDe(ini.t * 1000);
+        return hr - Math.min(...f.map(h => h.hr)) >= 2 ? { hora: hr, nieve: ini.nieve } : null;
+      };
       return { fecha: D.fecha, desde: Math.min(...hs.map(h => h.hr)), ...r, temp,
-        cielo: cieloDelDia(D, nub, r.ens, (r.sondeo >= 1 ? 1 : 0) + (r.rayos > 0 ? 1 : 0), r.viento),
-        franjas: D.franjas.map((f, k) => ({ de: k * 6, a: k * 6 + 6, ...conEnsemble(resumen(f), e(f)) })) };
+        cielo: cieloDelDia(D, nub, r.ens, tor(r), r.viento), empieza: empieza(hs),
+        franjas: D.franjas.map((f, k) => {
+          const rf = conEnsemble(resumen(f), e(f));
+          return { de: k * 6, a: k * 6 + 6, ...rf,
+            cielo: f.length ? cieloDelDia({ franjas: [f] }, nub, rf.ens, tor(rf), rf.viento, k === 0 || k === 3) : null,
+            empieza: empieza(f) };
+        }) };
     }),
     ensemble: ens ? 'ECMWF ENS (lluvia, nieve y rachas)' : null,
     // Nubosidad hora a hora (desde ahora, 4 días): [t, baja, media, alta, niebla, 1 si es del ECMWF IFS]
