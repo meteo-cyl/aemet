@@ -256,7 +256,7 @@ async function nubes() {
 /* El cielo de un día (o de lo que queda de él): icono y texto. De día (8 a 19 h) si quedan horas; si no, lo que queda.
  * Manda, por este orden: tormenta probable, nieve (la mitad de escenarios pasa de 1 cm), lluvia (60 % de escenarios
  * con 1 mm o más; del 30 %, «posible lluvia»), niebla (la mitad de las horas) y, si no, las nubes. */
-function cieloDelDia(D, nub, ens, tormentaProbable) {
+function cieloDelDia(D, nub, ens, tormenta, viento) {   // tormenta: 0 no se esperan, 1 posibles, 2 probables; viento: nivel 0-3
   const ts = D.franjas.flat().map(h => h.ts);
   const dia = ts.filter(t => { const hr = horaDe(t * 1000); return hr >= 8 && hr <= 19; });
   const hs = (dia.length ? dia : ts).map(t => nub[t]).filter(Boolean);
@@ -274,12 +274,25 @@ function cieloDelDia(D, nub, ens, tormentaProbable) {
   const hasta = cubiertas.length < (dia.length ? dia : ts).length && cubiertas.length ? horaDe(Math.max(...cubiertas) * 1000) + 1 : null;
   const modelo = hs[0]?.m === 'ecmwf' ? 'europeo' : 'AROME HD';
   const c = (icono, txt, conHasta = true) => ({ icono, txt, modelo, hasta: conHasta ? hasta : null, nubes: pocas ? null : Math.round(media), altas: pocas ? null : Math.round(altas), niebla_h: niebla });
-  if (tormentaProbable) return c('tormenta', 'Tormentas', false);
-  if (ens && ens.p_nv && ens.p_nv[1] >= 50) return c('nieve', 'Nieve', false);
-  if (ens && ens.p_lluvia >= 60) return c('lluvia', 'Lluvia', false);
+  // Por orden: tormenta probable, nevada, nieve, tormenta posible, lluvia y nieve, lluvia (abundante), posible nieve,
+  // posible lluvia; después, niebla y nubes (con viento fuerte, el icono del viento). Las probabilidades, del ensemble.
+  const e = ens || {}, nv = e.p_nv || {}, ll = e.p_ll || {};
+  if (tormenta >= 2) return c('tormenta', 'Tormentas', false);
+  if (nv[5] >= 50) return c('nieve_fuerte', 'Nevada', false);
+  if (nv[1] >= 50) return c('nieve', 'Nieve', false);
+  // Posibles (el sondeo o los rayos, no los dos): manda sobre la lluvia y el sol; el tercer día solo puede ser esto
+  if (tormenta === 1) return c(noche ? 'tormenta' : 'tormenta_posible', 'Posibles tormentas', false);
+  if (e.p_lluvia >= 60 && e.p_cuaja >= 30) return c('aguanieve', 'Lluvia y nieve', false);
+  if (ll[10] >= 50) return c('lluvia_fuerte', 'Lluvia abundante', false);
+  if (e.p_lluvia >= 60) return c('lluvia', 'Lluvia', false);
+  if (nv[1] >= 20) return c('nieve_posible', 'Posible nieve', false);
   if (pocas) return null;
-  if (ens && ens.p_lluvia >= 30) return c(noche ? 'nube' : 'chubasco', 'Posible lluvia');
+  if (e.p_lluvia >= 30) return c(noche ? 'nube' : 'chubasco', 'Posible lluvia');
   if (niebla >= hs.length / 2) return c('niebla', 'Niebla');   // solo las barras, haya o no nubes por encima
+  if (viento >= 2) {   // rachas de 70 km/h o más: el viento manda sobre el cielo
+    const media2 = hs.reduce((s, x) => s + 100 - (100 - x.baja) * (100 - x.media) / 100, 0) / hs.length;
+    return c('viento', 'Viento fuerte' + (media2 < 20 ? ', despejado' : media2 < 50 ? ', poco nuboso' : media2 < 80 ? ', nuboso' : ', cubierto'));
+  }
   const nb = nieblaMan >= 3 ? ', nieblas por la mañana' : '';
   // Sin nubes bajas (fuera de las horas de niebla, que ya van en «nieblas por la mañana») el sol se ve, más o menos
   // velado: con nubes medias, más tapado; con solo altas, un velo fino (decidido el 10/12/2026)
@@ -374,7 +387,7 @@ async function main() {
       const e = f => (ens && f.length ? ens(f.map(h => h.ts)) : null);
       const r = conEnsemble(resumen(hs), e(hs));
       return { fecha: D.fecha, desde: Math.min(...hs.map(h => h.hr)), ...r, temp,
-        cielo: cieloDelDia(D, nub, r.ens, r.sondeo >= 1 && r.rayos > 0),
+        cielo: cieloDelDia(D, nub, r.ens, (r.sondeo >= 1 ? 1 : 0) + (r.rayos > 0 ? 1 : 0), r.viento),
         franjas: D.franjas.map((f, k) => ({ de: k * 6, a: k * 6 + 6, ...conEnsemble(resumen(f), e(f)) })) };
     }),
     ensemble: ens ? 'ECMWF ENS (lluvia, nieve y rachas)' : null,
