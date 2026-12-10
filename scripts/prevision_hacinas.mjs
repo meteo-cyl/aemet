@@ -196,7 +196,8 @@ async function ensemble(S) {
     }
     return null;
   };
-  const resumir = function (ts) {
+  // um: umbral de lluvia y nieve (mm) para «que llueva» o «que nieve»; sin él, 1 mm en el día y medio en 6 h
+  const resumir = function (ts, um = null) {
     const ix = ts.map(t => pos.get(t)).filter(i => i !== undefined);
     if (!ix.length || ix.length < ts.length / 2) return null;
     const por = hora.map(hs => {
@@ -206,12 +207,12 @@ async function ensemble(S) {
         racha: Math.max(...x.map(y => y.racha)), cota: cotas.length ? Math.min(...cotas) : null };
     });
     const n = por.length, prob = f => Math.round(100 * por.filter(f).length / n), cotas = por.map(x => x.cota).filter(c => c !== null);
-    const umbral = ix.length > 8 ? 1 : 0.5;   // en el día, 1 mm; en una franja de 6 h, medio
+    const umbral = um ?? (ix.length > 8 ? 1 : 0.5);   // en el día, 1 mm; en una franja de 6 h, medio
     return {
       p_lluvia: prob(x => x.lluvia >= umbral), lluvia_p50: r1(pct(por.map(x => x.lluvia), 50)), lluvia_p90: r1(pct(por.map(x => x.lluvia), 90)),
       p_cuaja: prob(x => x.cuaja >= umbral),
       // Que nieve en Hacinas (caigan copos, cuajen o no): medio litro de precipitación como nieve en el día (0,3 en 6 h)
-      p_nieva: prob(x => x.nieva >= (ix.length > 8 ? 0.5 : 0.3)), nieve_p50: r1(pct(por.map(x => x.nieve), 50)), nieve_p90: r1(pct(por.map(x => x.nieve), 90)),
+      p_nieva: prob(x => x.nieva >= (um ?? (ix.length > 8 ? 0.5 : 0.3))), nieve_p50: r1(pct(por.map(x => x.nieve), 50)), nieve_p90: r1(pct(por.map(x => x.nieve), 90)),
       // Probabilidad (% de escenarios) de pasar de cada umbral: lluvia en l/m², nieve que cuaja en Hacinas en cm
       p_ll: Object.fromEntries([5, 10, 20].map(u => [u, prob(x => x.lluvia > u)])),
       p_nv: Object.fromEntries([1, 5, 10].map(u => [u, prob(x => x.nieve > u)])),
@@ -221,6 +222,13 @@ async function ensemble(S) {
     };
   };
   resumir.inicio = inicio;
+  // Una hora: la racha mediana de los escenarios y su dirección (para el tercer día, hora a hora)
+  resumir.racha = t => {
+    const i = pos.get(t);
+    if (i === undefined) return null;
+    const x = hora.map(hs => hs[i]);
+    return { r: Math.round(pct(x.map(y => y.racha), 50)), ...dirRacha(x) };
+  };
   return resumir;
 }
 
@@ -425,6 +433,27 @@ async function main() {
         }) };
     }),
     ensemble: ens ? 'ECMWF ENS (lluvia, nieve y rachas)' : null,
+    // Hora a hora (la línea de debajo de la tabla): [t, temperatura corregida, tormenta 0-2 (sondeo y rayos de esa hora),
+    // tramo de rayos de AEMET, racha (km/h), dirección de la racha (o null)]. Hoy y mañana, rachas del AROME HD; el
+    // tercer día, la mediana del ensemble.
+    horas: [...dias.values()].slice(0, DIAS).flatMap(D => D.franjas.flat()).map(h => {
+      const er = !h.rhd && ens && ens.racha ? ens.racha(h.ts) : null;
+      return [h.ts, r1(h.t), (h.tormenta >= 1 ? 1 : 0) + (h.rayos > 0 ? 1 : 0), h.rayos,
+        Math.round(er ? er.r : h.racha), er ? er.racha_dir ?? null : h.rdir ?? null];
+    }),
+    // Cada 3 horas: el icono del cielo y la probabilidad (% de escenarios del europeo) de que llueva o nieve en ese
+    // rato (0,2 mm o más), de que cuaje, y la lluvia normal y alta (mm)
+    bloques: [...dias.values()].slice(0, DIAS).flatMap(D => {
+      const hs = D.franjas.flat(), grupos = new Map();
+      hs.forEach(h => { const k = Math.floor(h.hr / 3); if (!grupos.has(k)) grupos.set(k, []); grupos.get(k).push(h); });
+      return [...grupos.entries()].map(([k, f]) => {
+        const e = ens ? ens(f.map(h => h.ts), 0.2) : null;
+        const rf = conEnsemble(resumen(f), e);
+        const ci = cieloDelDia({ franjas: [f] }, nub, rf.ens, (rf.sondeo >= 1 ? 1 : 0) + (rf.rayos > 0 ? 1 : 0), rf.viento, k * 3 + 1.5 < 8 || k * 3 + 1.5 >= 19);
+        return { t: Math.min(...f.map(h => h.ts)), de: k * 3, icono: ci ? ci.icono : null, txt: ci ? ci.txt : null,
+          ...(e ? { p_lluvia: e.p_lluvia, p_nieva: e.p_nieva, p_cuaja: e.p_cuaja, ll50: e.lluvia_p50, ll90: e.lluvia_p90 } : {}) };
+      });
+    }),
     // Nubosidad hora a hora (desde ahora, 4 días): [t, baja, media, alta, niebla, 1 si es del ECMWF IFS]
     nubes: Object.entries(nub).map(([t, x]) => [Number(t), x.baja, x.media, x.alta, x.niebla, x.m === 'ecmwf' ? 1 : 0]).filter(([t]) => t >= desde).sort((a, z) => a[0] - z[0]),
   };
