@@ -9,6 +9,9 @@
  *     config/correccion_hacinas.json según la noche o el día que se espera (nubes y viento del ECMWF IFS): noches
  *     despejadas y en calma, bastante más frías de lo que da el modelo (inversión); noches cubiertas, sin tocar;
  *     máximas, algo más altas casi siempre. La tabla sale de scripts/calibrar_hacinas.py.
+ *   - Nubosidad (bajas, medias, altas) del AROME HD (hasta unas 60 h; después, ARPEGE): ve bien las nieblas del valle.
+ *     Niebla: nubes bajas del 80 % o más con la humedad a 2 m del 97 % o más. Con ella, las probabilidades de lluvia y
+ *     nieve y la tormenta, un icono y un texto por día («cielo»).
  *   - Lluvia, nieve y rachas con el ensemble del ECMWF (51 escenarios): cuántos dan nieve que cuaja en Hacinas (con la
  *     cota eficiente de cada escenario), lo normal y lo alto de lluvia, nieve y rachas. Solo 3 días: corto plazo.
  *
@@ -27,7 +30,8 @@
  *
  * Uso:  node scripts/prevision_hacinas.mjs --toca                         sale bien (0) si toca rehacerla, si no 1
  *       node scripts/prevision_hacinas.mjs <sondeo.js> <carpeta de salida>  la hace y deja <carpeta>/hacinas.json
- * Para probar sin gastar cupo: PREV_AROME, PREV_ARPEGE, PREV_HD, PREV_IFS y PREV_ENS con ficheros de respuesta de Open-Meteo.
+ * Para probar sin gastar cupo: PREV_AROME, PREV_ARPEGE, PREV_HD, PREV_IFS, PREV_ENS, PREV_NUB_HD y PREV_NUB_ARP con ficheros
+ * de respuesta de Open-Meteo.
  */
 import fs from 'node:fs';
 import vm from 'node:vm';
@@ -198,6 +202,51 @@ function conEnsemble(r, e) {
     racha: e.racha_p50, racha_max: e.racha_p90, viento: Math.max(nivRacha(e.racha_p50), nivRacha(e.racha_p90) - 1) };
 }
 
+/* Nubosidad hora a hora: AROME HD y, donde ya no llega, ARPEGE. {t (s): {baja, media, alta, niebla, m}} */
+async function nubes() {
+  const vars = 'cloud_cover_low,cloud_cover_mid,cloud_cover_high,relative_humidity_2m';
+  const base = { latitude: LAT, longitude: LON, timeformat: 'unixtime', hourly: vars, past_hours: 0 };
+  const out = {};
+  for (const [nombre, id, n, prueba] of [['ARPEGE', 'meteofrance_arpege_europe', 102, 'PREV_NUB_ARP'], ['AROME HD', 'meteofrance_arome_france_hd', 72, 'PREV_NUB_HD']]) {
+    const d = await pedir(`Nubes ${nombre}`, `https://api.open-meteo.com/v1/forecast?${new URLSearchParams({ ...base, models: id, forecast_hours: n })}`, prueba);
+    if (!d) continue;
+    const h = d.hourly;
+    h.time.forEach((t, i) => {
+      const [b, m, a, hr] = [h.cloud_cover_low[i], h.cloud_cover_mid[i], h.cloud_cover_high[i], h.relative_humidity_2m[i]];
+      if (b === null || m === null || a === null) return;   // el AROME HD, encima del ARPEGE donde llega
+      out[t] = { baja: Math.round(b), media: Math.round(m), alta: Math.round(a), niebla: b >= 80 && (hr ?? 0) >= 97 ? 1 : 0, m: nombre === 'AROME HD' ? 'hd' : 'arpege' };
+    });
+  }
+  console.log(`Nubes: ${Object.values(out).filter(x => x.m === 'hd').length} h de AROME HD y ${Object.values(out).filter(x => x.m === 'arpege').length} de ARPEGE`);
+  return out;
+}
+
+/* El cielo de un día (o de lo que queda de él): icono y texto. De día (8 a 19 h) si quedan horas; si no, lo que queda.
+ * Manda, por este orden: tormenta probable, nieve (la mitad de escenarios pasa de 1 cm), lluvia (60 % de escenarios
+ * con 1 mm o más; del 30 %, «posible lluvia»), niebla (la mitad de las horas) y, si no, las nubes. */
+function cieloDelDia(D, nub, ens, tormentaProbable) {
+  const ts = D.franjas.flat().map(h => h.ts);
+  const dia = ts.filter(t => { const hr = horaDe(t * 1000); return hr >= 8 && hr <= 19; });
+  const hs = (dia.length ? dia : ts).map(t => nub[t]).filter(Boolean);
+  const noche = !dia.length;
+  if (!hs.length) return null;
+  // Nubosidad total: capas que se solapan al azar; las altas cuentan algo menos (velos que dejan pasar el sol)
+  const tot = hs.map(x => 100 - (100 - x.baja) * (100 - x.media) * (100 - 0.6 * x.alta) / 1e4);
+  const media = tot.reduce((s, x) => s + x, 0) / tot.length;
+  const niebla = hs.filter(x => x.niebla).length, nieblaMan = ts.filter(t => { const hr = horaDe(t * 1000); return hr >= 5 && hr <= 11 && nub[t]?.niebla; }).length;
+  const c = (icono, txt) => ({ icono, txt, nubes: Math.round(media), niebla_h: niebla });
+  if (tormentaProbable) return c('tormenta', 'Tormentas');
+  if (ens && ens.p_nv && ens.p_nv[1] >= 50) return c('nieve', 'Nieve');
+  if (ens && ens.p_lluvia >= 60) return c('lluvia', 'Lluvia');
+  if (ens && ens.p_lluvia >= 30) return c(noche ? 'nube' : 'chubasco', 'Posible lluvia');
+  if (niebla >= hs.length / 2) return c('niebla', 'Niebla');
+  const nb = nieblaMan >= 3 ? ', nieblas por la mañana' : '';
+  if (media < 20) return c(noche ? 'luna' : 'sol', 'Despejado' + nb);
+  if (media < 50) return c(noche ? 'luna_nube' : 'sol_nube', 'Poco nuboso' + nb);
+  if (media < 80) return c('nube', 'Nuboso' + nb);
+  return c('cubierto', 'Cubierto' + nb);
+}
+
 /* Rayos previstos en Hacinas, en la hora que empieza en t: {t (s): tramo 1-11}. */
 async function rayos() {
   try {
@@ -247,7 +296,7 @@ async function main() {
   vm.runInContext(`${fs.readFileSync(SONDEO, 'utf8')}\n;globalThis.Sondeo = Sondeo;`, ctx);
   const S = ctx.Sondeo;
   const [ar, ap] = [await horas(S, MODELOS[0]), await horas(S, MODELOS[1])], ry = await rayos();
-  const tc = await temperaturas(), ens = await ensemble(S);
+  const tc = await temperaturas(), ens = await ensemble(S), nub = await nubes();
   const desde = Math.floor(ahora / H) * 3600;
   const todas = [...new Set([...Object.keys(ar), ...Object.keys(ap)].map(Number))].filter(t => t >= desde).sort((a, z) => a - z);
   if (todas.length < 24) throw new Error('ni AROME ni ARPEGE: no se publica');
@@ -269,15 +318,19 @@ async function main() {
       const temp = { fuente: [...new Set(hs.map(h => h.tfuente).filter(Boolean))].join('+'), noche: c.noche?.tipo ?? null, dia: c.dia?.tipo ?? null,
         tmin_modelo: crudos.length ? r1(Math.min(...crudos)) : null, tmax_modelo: crudos.length ? r1(Math.max(...crudos)) : null };
       const e = f => (ens && f.length ? ens(f.map(h => h.ts)) : null);
-      return { fecha: D.fecha, desde: Math.min(...hs.map(h => h.hr)), ...conEnsemble(resumen(hs), e(hs)), temp,
+      const r = conEnsemble(resumen(hs), e(hs));
+      return { fecha: D.fecha, desde: Math.min(...hs.map(h => h.hr)), ...r, temp,
+        cielo: cieloDelDia(D, nub, r.ens, r.sondeo >= 1 && r.rayos > 0),
         franjas: D.franjas.map((f, k) => ({ de: k * 6, a: k * 6 + 6, ...conEnsemble(resumen(f), e(f)) })) };
     }),
     ensemble: ens ? 'ECMWF ENS (lluvia, nieve y rachas)' : null,
+    // Nubosidad hora a hora (desde ahora, 4 días): [t, baja, media, alta, niebla]
+    nubes: Object.entries(nub).map(([t, x]) => [Number(t), x.baja, x.media, x.alta, x.niebla]).filter(([t]) => t >= desde).sort((a, z) => a[0] - z[0]),
   };
   fs.mkdirSync(SALIDA, { recursive: true });
   fs.writeFileSync(`${SALIDA}/hacinas.json`, JSON.stringify(salida));
   console.log(`Previsión de Hacinas: ${salida.dias.map(d => `${d.fecha} T${d.tormenta} N${d.nieve} H${d.helada} R${d.viento} `
-    + `mín ${d.tmin} (modelo ${d.temp.tmin_modelo}, ${d.temp.noche}) máx ${d.tmax} (modelo ${d.temp.tmax_modelo}, ${d.temp.dia})`).join(' · ')}`);
+    + `mín ${d.tmin} (modelo ${d.temp.tmin_modelo}, ${d.temp.noche}) máx ${d.tmax} (modelo ${d.temp.tmax_modelo}, ${d.temp.dia}) ${d.cielo?.txt}`).join(' · ')}`);
 }
 
 (process.argv[2] === '--toca' ? toca().then(si => { process.exitCode = si ? 0 : 1; }) : main()).catch(e => { console.log(`Previsión de Hacinas: ${e.message}`); process.exitCode = 1; });
