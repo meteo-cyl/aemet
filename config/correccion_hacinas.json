@@ -1,0 +1,243 @@
+{
+ "nota": "Corrección (°C) que se suma a la mínima/máxima del modelo según época, cielo y viento previstos (nubes y viento del ECMWF IFS). Mínima: nubes y viento de 0 a 8 h, calma < 7 km/h. Máxima: de 11 a 17 h, calma < 12 km/h. Despejado < 25 % de nubes, cubierto ≥ 70 %. Hecha con los datos de la estación de Hacinas y las previsiones del día antes archivadas en Open-Meteo.",
+ "arome_hd": {
+  "min": {
+   "invierno": {
+    "despejado|calma": -3.5,
+    "despejado|calma|n": 21,
+    "despejado|viento": -1.6,
+    "despejado|viento|n": 9,
+    "nubes|calma": -1.5,
+    "nubes|calma|n": 37,
+    "nubes|viento": 0.4,
+    "nubes|viento|n": 12,
+    "cubierto|calma": 0.0,
+    "cubierto|calma|n": 45,
+    "cubierto|viento": 0.0,
+    "cubierto|viento|n": 81
+   },
+   "primavera": {
+    "despejado|calma": -1.5,
+    "despejado|calma|n": 38,
+    "despejado|viento": -2.1,
+    "despejado|viento|n": 14,
+    "nubes|calma": -0.2,
+    "nubes|calma|n": 69,
+    "nubes|viento": -0.1,
+    "nubes|viento|n": 49,
+    "cubierto|calma": 0.0,
+    "cubierto|calma|n": 36,
+    "cubierto|viento": 0.0,
+    "cubierto|viento|n": 65
+   },
+   "verano": {
+    "despejado|calma": -3.8,
+    "despejado|calma|n": 106,
+    "despejado|viento": -3.4,
+    "despejado|viento|n": 73,
+    "nubes|calma": -2.5,
+    "nubes|calma|n": 48,
+    "nubes|viento": -2.2,
+    "nubes|viento|n": 34,
+    "cubierto|calma": 0.0,
+    "cubierto|calma|n": 9,
+    "cubierto|viento": 0.0,
+    "cubierto|viento|n": 6
+   },
+   "otoño": {
+    "despejado|calma": -2.9,
+    "despejado|calma|n": 61,
+    "despejado|viento": -2.0,
+    "despejado|viento|n": 13,
+    "nubes|calma": -1.1,
+    "nubes|calma|n": 58,
+    "nubes|viento": 0.1,
+    "nubes|viento|n": 39,
+    "cubierto|calma": 0.0,
+    "cubierto|calma|n": 36,
+    "cubierto|viento": 0.0,
+    "cubierto|viento|n": 66
+   }
+  },
+  "max": {
+   "invierno": {
+    "despejado|calma": 2.4,
+    "despejado|calma|n": 38,
+    "despejado|viento": 1.6,
+    "despejado|viento|n": 10,
+    "nubes|calma": 1.7,
+    "nubes|calma|n": 25,
+    "nubes|viento": 1.1,
+    "nubes|viento|n": 25,
+    "cubierto|calma": 1.1,
+    "cubierto|calma|n": 45,
+    "cubierto|viento": 0.9,
+    "cubierto|viento|n": 62
+   },
+   "primavera": {
+    "despejado|calma": 1.8,
+    "despejado|calma|n": 45,
+    "despejado|viento": 1.6,
+    "despejado|viento|n": 53,
+    "nubes|calma": 1.3,
+    "nubes|calma|n": 46,
+    "nubes|viento": 0.8,
+    "nubes|viento|n": 55,
+    "cubierto|calma": 1.3,
+    "cubierto|calma|n": 30,
+    "cubierto|viento": 0.9,
+    "cubierto|viento|n": 42
+   },
+   "verano": {
+    "despejado|calma": 0.9,
+    "despejado|calma|n": 129,
+    "despejado|viento": 0.5,
+    "despejado|viento|n": 56,
+    "nubes|calma": 1.2,
+    "nubes|calma|n": 38,
+    "nubes|viento": 0.9,
+    "nubes|viento|n": 27,
+    "cubierto|calma": 0.8,
+    "cubierto|calma|n": 20,
+    "cubierto|viento": 1.5,
+    "cubierto|viento|n": 6
+   },
+   "otoño": {
+    "despejado|calma": 1.5,
+    "despejado|calma|n": 84,
+    "despejado|viento": 1.1,
+    "despejado|viento|n": 32,
+    "nubes|calma": 1.5,
+    "nubes|calma|n": 47,
+    "nubes|viento": 1.0,
+    "nubes|viento|n": 43,
+    "cubierto|calma": 1.1,
+    "cubierto|calma|n": 24,
+    "cubierto|viento": 0.9,
+    "cubierto|viento|n": 43
+   }
+  }
+ },
+ "arome_hd_dias": 1025,
+ "ecmwf": {
+  "min": {
+   "invierno": {
+    "despejado|calma": -4.1,
+    "despejado|calma|n": 20,
+    "despejado|viento": -1.3,
+    "despejado|viento|n": 9,
+    "nubes|calma": -1.5,
+    "nubes|calma|n": 37,
+    "nubes|viento": 0.4,
+    "nubes|viento|n": 12,
+    "cubierto|calma": 0.0,
+    "cubierto|calma|n": 45,
+    "cubierto|viento": 0.0,
+    "cubierto|viento|n": 81
+   },
+   "primavera": {
+    "despejado|calma": -1.7,
+    "despejado|calma|n": 38,
+    "despejado|viento": -1.8,
+    "despejado|viento|n": 15,
+    "nubes|calma": -0.4,
+    "nubes|calma|n": 71,
+    "nubes|viento": -0.4,
+    "nubes|viento|n": 50,
+    "cubierto|calma": 0.0,
+    "cubierto|calma|n": 36,
+    "cubierto|viento": 0.0,
+    "cubierto|viento|n": 66
+   },
+   "verano": {
+    "despejado|calma": -3.8,
+    "despejado|calma|n": 106,
+    "despejado|viento": -3.7,
+    "despejado|viento|n": 73,
+    "nubes|calma": -3.1,
+    "nubes|calma|n": 48,
+    "nubes|viento": -2.7,
+    "nubes|viento|n": 34,
+    "cubierto|calma": 0.0,
+    "cubierto|calma|n": 9,
+    "cubierto|viento": 0.0,
+    "cubierto|viento|n": 6
+   },
+   "otoño": {
+    "despejado|calma": -4.3,
+    "despejado|calma|n": 61,
+    "despejado|viento": -1.7,
+    "despejado|viento|n": 13,
+    "nubes|calma": -3.2,
+    "nubes|calma|n": 58,
+    "nubes|viento": -0.5,
+    "nubes|viento|n": 39,
+    "cubierto|calma": 0.0,
+    "cubierto|calma|n": 36,
+    "cubierto|viento": 0.0,
+    "cubierto|viento|n": 66
+   }
+  },
+  "max": {
+   "invierno": {
+    "despejado|calma": 1.6,
+    "despejado|calma|n": 37,
+    "despejado|viento": 1.8,
+    "despejado|viento|n": 10,
+    "nubes|calma": 0.9,
+    "nubes|calma|n": 25,
+    "nubes|viento": 1.2,
+    "nubes|viento|n": 25,
+    "cubierto|calma": 1.3,
+    "cubierto|calma|n": 45,
+    "cubierto|viento": 1.3,
+    "cubierto|viento|n": 62
+   },
+   "primavera": {
+    "despejado|calma": 2.2,
+    "despejado|calma|n": 46,
+    "despejado|viento": 1.7,
+    "despejado|viento|n": 53,
+    "nubes|calma": 1.9,
+    "nubes|calma|n": 46,
+    "nubes|viento": 1.6,
+    "nubes|viento|n": 56,
+    "cubierto|calma": 1.3,
+    "cubierto|calma|n": 31,
+    "cubierto|viento": 1.5,
+    "cubierto|viento|n": 44
+   },
+   "verano": {
+    "despejado|calma": 2.3,
+    "despejado|calma|n": 129,
+    "despejado|viento": 1.7,
+    "despejado|viento|n": 56,
+    "nubes|calma": 2.3,
+    "nubes|calma|n": 38,
+    "nubes|viento": 1.8,
+    "nubes|viento|n": 27,
+    "cubierto|calma": 2.9,
+    "cubierto|calma|n": 20,
+    "cubierto|viento": 1.6,
+    "cubierto|viento|n": 6
+   },
+   "otoño": {
+    "despejado|calma": 2.1,
+    "despejado|calma|n": 84,
+    "despejado|viento": 1.6,
+    "despejado|viento|n": 32,
+    "nubes|calma": 1.5,
+    "nubes|calma|n": 47,
+    "nubes|viento": 1.3,
+    "nubes|viento|n": 43,
+    "cubierto|calma": 0.7,
+    "cubierto|calma|n": 24,
+    "cubierto|viento": 1.2,
+    "cubierto|viento|n": 43
+   }
+  }
+ },
+ "ecmwf_dias": 1029,
+ "desde": "2024-01-19",
+ "hasta": "2026-11-30"
+}

@@ -1,25 +1,32 @@
-/* Previsión automática de Hacinas para el recuadro de «Datos actuales» de Meteohacinas: riesgo de tormenta, de
+/* Previsión automática de Hacinas para Meteohacinas (/prediccion y la cajita de «Datos actuales»): riesgo de tormenta, de
  * nieve (con la cota de nieve eficiente, donde cuaja), helada y rachas, por franjas de 6 h, de hoy a 4 días.
  *
  *   - AROME 2,5 km (unas 46 h) y, después, ARPEGE, de Météo-France por Open-Meteo, con niveles de presión: cada hora,
  *     el sondeo previsto se analiza con el js/sondeo.js del visor (el mismo «tipo de peligro» que los avisos por
  *     Telegram y la cota de nieve del termómetro húmedo).
  *   - Rayos previstos del HARMONIE-AROME de AEMET (rama «hrayos» de este repositorio).
+ *   - Temperatura: AROME HD (1,3 km, unas 48 h) y, después, el europeo determinista (ECMWF IFS), corregidos con
+ *     config/correccion_hacinas.json según la noche o el día que se espera (nubes y viento del ECMWF IFS): noches
+ *     despejadas y en calma, bastante más frías de lo que da el modelo (inversión); noches cubiertas, sin tocar;
+ *     máximas, algo más altas casi siempre. La tabla sale de scripts/calibrar_hacinas.py.
+ *   - Lluvia, nieve y rachas con el ensemble del ECMWF (51 escenarios): cuántos dan nieve que cuaja en Hacinas (con la
+ *     cota eficiente de cada escenario), lo normal y lo alto de lluvia, nieve y rachas. Solo 3 días: corto plazo.
  *
  * Escala propia (0 nada, 1 bajo, 2 moderado, 3 alto), distinta de los avisos de AEMET:
  *   tormenta  1 TSTM, 2 MRGL, 3 SLGT o más (sondeo.js); los rayos previstos suben al menos a 1 (desde el tramo 1 de
  *             11), 2 (desde el 3) o 3 (desde el 6)
- *   nieve     1 si precipita con la cota eficiente a menos de 300 m sobre Hacinas o cae algo de nieve; 2 desde 1 cm;
- *             3 desde 5 cm (en la franja o en el día)
+ *   nieve     con el ensemble: 1, 2 o 3 si el 10, 30 o 60 % de los escenarios dan nieve que cuaja (1 mm de agua en el
+ *             día, 0,5 en una franja). Sin ensemble, con el determinista: 1 si precipita con la cota eficiente a menos de
+ *             300 m sobre Hacinas o cae algo de nieve; 2 desde 1 cm; 3 desde 5 cm
  *   helada    1 mínima de 0 °C o menos, 2 de −3 °C o menos, 3 de −6 °C o menos
- *   rachas    1 desde 50 km/h, 2 desde 70, 3 desde 90
+ *   rachas    1 desde 50 km/h, 2 desde 70, 3 desde 90 (la racha normal del ensemble; la alta, un nivel menos)
  *
  * Se rehace como mucho cada ~3 h (mira la hora de la que hay publicada) y se publica en la rama «hacinas»
  * (hacinas.json, sin historial). Meteohacinas lo lee de ahí: no gasta cupo de Open-Meteo por visita.
  *
  * Uso:  node scripts/prevision_hacinas.mjs --toca                         sale bien (0) si toca rehacerla, si no 1
  *       node scripts/prevision_hacinas.mjs <sondeo.js> <carpeta de salida>  la hace y deja <carpeta>/hacinas.json
- * Para probar sin gastar cupo: PREV_AROME y PREV_ARPEGE con ficheros de respuesta de Open-Meteo.
+ * Para probar sin gastar cupo: PREV_AROME, PREV_ARPEGE, PREV_HD, PREV_IFS y PREV_ENS con ficheros de respuesta de Open-Meteo.
  */
 import fs from 'node:fs';
 import vm from 'node:vm';
@@ -34,6 +41,8 @@ const TZ = 'Europe/Madrid', H = 3600e3, DIAS = 4;
 const TODOS = [1000, 950, 925, 900, 850, 800, 750, 700, 650, 600, 550, 500, 450, 400, 350, 300, 250, 200, 150, 100];
 const SUPERFICIE = ['temperature_2m', 'dew_point_2m', 'relative_humidity_2m', 'precipitation', 'snowfall', 'wind_speed_10m',
   'wind_direction_10m', 'wind_gusts_10m', 'pressure_msl', 'surface_pressure', 'cape'];
+const CORR = JSON.parse(fs.readFileSync(new URL('../config/correccion_hacinas.json', import.meta.url), 'utf8'));
+const ENS_NIV = [1000, 925, 850, 700, 600, 500];
 const MODELOS = [['AROME', 'meteofrance_arome_france', 60, 'PREV_AROME'], ['ARPEGE', 'meteofrance_arpege_europe', 102, 'PREV_ARPEGE']];
 
 const dia = ms => new Intl.DateTimeFormat('en-CA', { timeZone: TZ, year: 'numeric', month: '2-digit', day: '2-digit' }).format(ms);
@@ -68,6 +77,118 @@ async function horas(S, [nombre, id, n, prueba]) {
   });
   console.log(`${nombre}: ${Object.keys(out).length} horas`);
   return out;
+}
+
+/* Respuesta de Open-Meteo (o el fichero de prueba de la variable de entorno), o null si falla. */
+async function pedir(nombre, url, prueba) {
+  try { return process.env[prueba] ? JSON.parse(fs.readFileSync(process.env[prueba], 'utf8')) : await bajar(url); }
+  catch (e) { console.log(`${nombre}: ${e.message}`); return null; }
+}
+
+/* Temperatura hora a hora corregida: {t (s): {t, modelo}} y, por fecha, el tipo de noche y de día y la corrección.
+ * AROME HD mientras llega; después, ECMWF IFS. Nubes y viento siempre del ECMWF IFS (con ellos se hizo la tabla). */
+const epoca = m => ([12, 1, 2].includes(m) ? 'invierno' : [3, 4, 5].includes(m) ? 'primavera' : [6, 7, 8].includes(m) ? 'verano' : 'otoño');
+const cielo = c => (c < 25 ? 'despejado' : c >= 70 ? 'cubierto' : 'nubes');
+async function temperaturas() {
+  const base = { latitude: LAT, longitude: LON, timeformat: 'unixtime' };
+  const hd = await pedir('AROME HD', `https://api.open-meteo.com/v1/forecast?${new URLSearchParams({ ...base, models: 'meteofrance_arome_france_hd',
+    hourly: 'temperature_2m', forecast_hours: 60, past_hours: 0 })}`, 'PREV_HD');
+  const ifs = await pedir('ECMWF IFS', `https://api.open-meteo.com/v1/forecast?${new URLSearchParams({ ...base, models: 'ecmwf_ifs025',
+    hourly: 'temperature_2m,cloud_cover,wind_speed_10m', forecast_days: 4, past_days: 1 })}`, 'PREV_IFS');
+  const crudo = {}, tipo = {};
+  if (ifs) ifs.hourly.time.forEach((t, i) => {
+    const v = ifs.hourly.temperature_2m[i];
+    if (v !== null) crudo[t] = { t: v, modelo: 'ecmwf' };
+    const d = dia(t * 1000), hr = horaDe(t * 1000), per = hr <= 8 ? 'noche' : hr >= 11 && hr <= 17 ? 'dia' : null;
+    if (!per || ifs.hourly.cloud_cover[i] === null) return;
+    (tipo[d] ??= { noche: { c: [], v: [] }, dia: { c: [], v: [] } })[per].c.push(ifs.hourly.cloud_cover[i]);
+    tipo[d][per].v.push(ifs.hourly.wind_speed_10m[i] ?? 0);
+  });
+  if (hd) hd.hourly.time.forEach((t, i) => { if (hd.hourly.temperature_2m[i] !== null) crudo[t] = { t: hd.hourly.temperature_2m[i], modelo: 'arome_hd' }; });
+  const media = a => a.reduce((s, x) => s + x, 0) / a.length;
+  const clase = {};
+  for (const [d, x] of Object.entries(tipo)) {
+    const ep = epoca(Number(d.slice(5, 7))), c = {};
+    for (const [per, v, calma] of [['noche', 'min', 7], ['dia', 'max', 12]]) {
+      if (!x[per].c.length) continue;
+      const k = `${cielo(media(x[per].c))}|${media(x[per].v) < calma ? 'calma' : 'viento'}`;
+      c[per] = { tipo: k, arome_hd: CORR.arome_hd[v][ep][k] ?? 0, ecmwf: CORR.ecmwf[v][ep][k] ?? 0 };
+    }
+    clase[d] = c;
+  }
+  // Peso de cada corrección según la hora: la de la noche, de 0 a 8 h y la mitad de 21 a 23 h (la noche que empieza);
+  // la del día, de 11 a 17 h y la mitad a las 10 y a las 18 h.
+  const out = {};
+  for (const [t, x] of Object.entries(crudo)) {
+    const ms = t * 1000, d = dia(ms), hr = horaDe(ms), sig = dia(ms + 24 * H);
+    let c = 0;
+    if (hr <= 8) c += clase[d]?.noche?.[x.modelo] ?? 0;
+    if (hr >= 21) c += 0.5 * (clase[sig]?.noche?.[x.modelo] ?? 0);
+    if (hr >= 11 && hr <= 17) c += clase[d]?.dia?.[x.modelo] ?? 0;
+    if (hr === 10 || hr === 18) c += 0.5 * (clase[d]?.dia?.[x.modelo] ?? 0);
+    out[t] = { t: r1(x.t + c), crudo: x.t, modelo: x.modelo };
+  }
+  console.log(`Temperatura: ${Object.values(out).filter(x => x.modelo === 'arome_hd').length} h de AROME HD y ${Object.values(out).filter(x => x.modelo === 'ecmwf').length} h de ECMWF IFS, corregidas`);
+  return { h: out, clase };
+}
+
+/* Ensemble del ECMWF (51 escenarios), para lluvia, nieve y rachas. Devuelve resumir(horas): con esas horas (s),
+ * cuántos escenarios dan lluvia, nieve que cuaja en Hacinas (con la cota eficiente de cada escenario) y rachas; o null. */
+async function ensemble(S) {
+  const vars = ['temperature_2m', 'dew_point_2m', 'precipitation', 'snowfall', 'wind_gusts_10m', 'surface_pressure',
+    ...ENS_NIV.flatMap(p => [`temperature_${p}hPa`, `relative_humidity_${p}hPa`, `geopotential_height_${p}hPa`])];
+  const d = await pedir('ECMWF ENS', `https://ensemble-api.open-meteo.com/v1/ensemble?${new URLSearchParams({ latitude: LAT, longitude: LON,
+    models: 'ecmwf_ifs025', hourly: vars.join(','), forecast_days: 4, timeformat: 'unixtime' })}`, 'PREV_ENS');
+  if (!d) return null;
+  const h = d.hourly, elev = d.elevation;
+  const suf = ['', ...Array.from({ length: 50 }, (_, i) => `_member${String(i + 1).padStart(2, '0')}`)].filter(m => h[`precipitation${m}`]);
+  const v = (k, m, i) => (h[k + m] ? h[k + m][i] : null);
+  const cotaEf = (m, i) => {
+    const ps = v('surface_pressure', m, i), t2 = v('temperature_2m', m, i), td2 = v('dew_point_2m', m, i);
+    if (ps === null || t2 === null || td2 === null) return null;
+    const pts = [{ z: 0, tw: S.bulboHumedo(t2, Math.min(td2, t2), ps) }];
+    for (const p of ENS_NIV) {
+      if (p >= ps - 3) continue;
+      const t = v(`temperature_${p}hPa`, m, i), rh = v(`relative_humidity_${p}hPa`, m, i), z = v(`geopotential_height_${p}hPa`, m, i);
+      if (t === null || rh === null || z === null) continue;
+      pts.push({ z: z - elev, tw: S.bulboHumedo(t, S.tdDeHr(t, Math.max(1, rh)), p) });
+    }
+    const c = S.cotasNieve(pts);
+    return c.eficiente === null ? null : elev + c.eficiente;
+  };
+  // Hora a hora y escenario a escenario: lluvia, nieve, lo que cae como nieve que cuaja en Hacinas, racha, cota
+  const pos = new Map(h.time.map((t, i) => [t, i]));
+  const hora = suf.map(m => h.time.map((t, i) => {
+    const pr = v('precipitation', m, i) ?? 0, cota = pr >= 0.1 ? cotaEf(m, i) : null;
+    return { pr, sn: v('snowfall', m, i) ?? 0, cuaja: cota !== null && cota <= ALTITUD ? pr : 0, racha: v('wind_gusts_10m', m, i) ?? 0, cota };
+  }));
+  const pct = (a, p) => { const s = [...a].sort((x, y) => x - y); return s[Math.min(s.length - 1, Math.floor(p / 100 * s.length))]; };
+  console.log(`ECMWF ENS: ${suf.length} escenarios`);
+  return function resumir(ts) {
+    const ix = ts.map(t => pos.get(t)).filter(i => i !== undefined);
+    if (!ix.length || ix.length < ts.length / 2) return null;
+    const por = hora.map(hs => {
+      const x = ix.map(i => hs[i]), cotas = x.map(y => y.cota).filter(c => c !== null);
+      return { lluvia: x.reduce((s, y) => s + y.pr, 0), nieve: x.reduce((s, y) => s + y.sn, 0), cuaja: x.reduce((s, y) => s + y.cuaja, 0),
+        racha: Math.max(...x.map(y => y.racha)), cota: cotas.length ? Math.min(...cotas) : null };
+    });
+    const n = por.length, prob = f => Math.round(100 * por.filter(f).length / n), cotas = por.map(x => x.cota).filter(c => c !== null);
+    const umbral = ix.length > 8 ? 1 : 0.5;   // en el día, 1 mm; en una franja de 6 h, medio
+    return {
+      p_lluvia: prob(x => x.lluvia >= umbral), lluvia_p50: r1(pct(por.map(x => x.lluvia), 50)), lluvia_p90: r1(pct(por.map(x => x.lluvia), 90)),
+      p_cuaja: prob(x => x.cuaja >= umbral), nieve_p50: r1(pct(por.map(x => x.nieve), 50)), nieve_p90: r1(pct(por.map(x => x.nieve), 90)),
+      cota: cotas.length >= 5 ? Math.round(pct(cotas, 50) / 50) * 50 : null,
+      racha_p50: Math.round(pct(por.map(x => x.racha), 50)), racha_p90: Math.round(pct(por.map(x => x.racha), 90)),
+    };
+  };
+}
+
+/* Lluvia, nieve y rachas con el ensemble, encima de lo del determinista (si no hay ensemble, se queda lo del determinista). */
+const nivProb = p => (p >= 60 ? 3 : p >= 30 ? 2 : p >= 10 ? 1 : 0);
+function conEnsemble(r, e) {
+  if (!e || r.vacia) return r;
+  return { ...r, ens: e, lluvia: e.lluvia_p50, nieve: nivProb(e.p_cuaja), nieve_cm: e.nieve_p50, cota: e.cota,
+    racha: e.racha_p50, racha_max: e.racha_p90, viento: Math.max(nivRacha(e.racha_p50), nivRacha(e.racha_p90) - 1) };
 }
 
 /* Rayos previstos en Hacinas, en la hora que empieza en t: {t (s): tramo 1-11}. */
@@ -119,27 +240,36 @@ async function main() {
   vm.runInContext(`${fs.readFileSync(SONDEO, 'utf8')}\n;globalThis.Sondeo = Sondeo;`, ctx);
   const S = ctx.Sondeo;
   const [ar, ap] = [await horas(S, MODELOS[0]), await horas(S, MODELOS[1])], ry = await rayos();
+  const tc = await temperaturas(), ens = await ensemble(S);
   const desde = Math.floor(ahora / H) * 3600;
   const todas = [...new Set([...Object.keys(ar), ...Object.keys(ap)].map(Number))].filter(t => t >= desde).sort((a, z) => a - z);
   if (todas.length < 24) throw new Error('ni AROME ni ARPEGE: no se publica');
   const dias = new Map();
   for (const t of todas) {
-    const x = ar[t] || ap[t], ms = t * 1000, d = dia(ms), hr = horaDe(ms);
+    const x = { ...(ar[t] || ap[t]) }, ms = t * 1000, d = dia(ms), hr = horaDe(ms);
+    if (tc.h[t]) { x.t = tc.h[t].t; x.tcrudo = tc.h[t].crudo; x.tfuente = tc.h[t].modelo; }   // temperatura: AROME HD / ECMWF IFS corregidos
     if (!dias.has(d)) dias.set(d, { fecha: d, franjas: [[], [], [], []] });
-    dias.get(d).franjas[Math.floor(hr / 6)].push({ ...x, hr, rayos: ry.h[t] || 0 });
+    dias.get(d).franjas[Math.floor(hr / 6)].push({ ...x, hr, ts: t, rayos: ry.h[t] || 0 });
   }
   const salida = {
     sitio: 'Hacinas', altitud: ALTITUD, generado: new Date(ahora).toISOString(), rayos: ry.pasada,
-    fuentes: 'AROME y ARPEGE de Météo-France por Open-Meteo (CC BY 4.0); rayos previstos del HARMONIE-AROME, © AEMET',
+    fuentes: 'AROME, AROME HD y ARPEGE de Météo-France y ECMWF (IFS y ensemble) por Open-Meteo (CC BY 4.0); rayos previstos del HARMONIE-AROME, © AEMET',
+    correccion: { desde: CORR.desde, hasta: CORR.hasta },
     dias: [...dias.values()].slice(0, DIAS).map(D => {
       const hs = D.franjas.flat();
-      return { fecha: D.fecha, desde: Math.min(...hs.map(h => h.hr)), ...resumen(hs),
-        franjas: D.franjas.map((f, k) => ({ de: k * 6, a: k * 6 + 6, ...resumen(f) })) };
+      const crudos = hs.map(h => h.tcrudo).filter(v => v !== undefined), c = tc.clase[D.fecha] || {};
+      const temp = { fuente: [...new Set(hs.map(h => h.tfuente).filter(Boolean))].join('+'), noche: c.noche?.tipo ?? null, dia: c.dia?.tipo ?? null,
+        tmin_modelo: crudos.length ? r1(Math.min(...crudos)) : null, tmax_modelo: crudos.length ? r1(Math.max(...crudos)) : null };
+      const e = f => (ens && f.length ? ens(f.map(h => h.ts)) : null);
+      return { fecha: D.fecha, desde: Math.min(...hs.map(h => h.hr)), ...conEnsemble(resumen(hs), e(hs)), temp,
+        franjas: D.franjas.map((f, k) => ({ de: k * 6, a: k * 6 + 6, ...conEnsemble(resumen(f), e(f)) })) };
     }),
+    ensemble: ens ? 'ECMWF ENS (lluvia, nieve y rachas)' : null,
   };
   fs.mkdirSync(SALIDA, { recursive: true });
   fs.writeFileSync(`${SALIDA}/hacinas.json`, JSON.stringify(salida));
-  console.log(`Previsión de Hacinas: ${salida.dias.map(d => `${d.fecha} T${d.tormenta} N${d.nieve} H${d.helada} R${d.viento}`).join(' · ')}`);
+  console.log(`Previsión de Hacinas: ${salida.dias.map(d => `${d.fecha} T${d.tormenta} N${d.nieve} H${d.helada} R${d.viento} `
+    + `mín ${d.tmin} (modelo ${d.temp.tmin_modelo}, ${d.temp.noche}) máx ${d.tmax} (modelo ${d.temp.tmax_modelo}, ${d.temp.dia})`).join(' · ')}`);
 }
 
 (process.argv[2] === '--toca' ? toca().then(si => { process.exitCode = si ? 0 : 1; }) : main()).catch(e => { console.log(`Previsión de Hacinas: ${e.message}`); process.exitCode = 1; });
