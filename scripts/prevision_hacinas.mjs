@@ -145,7 +145,7 @@ async function temperaturas() {
 /* Ensemble del ECMWF (51 escenarios), para lluvia, nieve y rachas. Devuelve resumir(horas): con esas horas (s),
  * cuántos escenarios dan lluvia, nieve que cuaja en Hacinas (con la cota eficiente de cada escenario) y rachas; o null. */
 async function ensemble(S) {
-  const vars = ['temperature_2m', 'dew_point_2m', 'precipitation', 'snowfall', 'wind_gusts_10m', 'surface_pressure',
+  const vars = ['temperature_2m', 'dew_point_2m', 'precipitation', 'snowfall', 'wind_gusts_10m', 'wind_direction_10m', 'surface_pressure',
     ...ENS_NIV.flatMap(p => [`temperature_${p}hPa`, `relative_humidity_${p}hPa`, `geopotential_height_${p}hPa`])];
   const d = await pedir('ECMWF ENS', `https://ensemble-api.open-meteo.com/v1/ensemble?${new URLSearchParams({ latitude: LAT, longitude: LON,
     models: 'ecmwf_ifs025', hourly: vars.join(','), forecast_days: 4, timeformat: 'unixtime' })}`, 'PREV_ENS');
@@ -171,7 +171,7 @@ async function ensemble(S) {
   const hora = suf.map(m => h.time.map((t, i) => {
     const pr = v('precipitation', m, i) ?? 0, cota = pr >= 0.1 ? cotaEf(m, i) : null;
     const cuaja = cota !== null && cota <= ALTITUD;   // a esa hora la nieve cuaja en Hacinas
-    return { pr, sn: v('snowfall', m, i) ?? 0, cuaja: cuaja ? pr : 0, ncuaja: cuaja ? v('snowfall', m, i) ?? 0 : 0, racha: v('wind_gusts_10m', m, i) ?? 0, cota };
+    return { pr, sn: v('snowfall', m, i) ?? 0, cuaja: cuaja ? pr : 0, ncuaja: cuaja ? v('snowfall', m, i) ?? 0 : 0, racha: v('wind_gusts_10m', m, i) ?? 0, dir: v('wind_direction_10m', m, i), cota };
   }));
   const pct = (a, p) => { const s = [...a].sort((x, y) => x - y); return s[Math.min(s.length - 1, Math.floor(p / 100 * s.length))]; };
   console.log(`ECMWF ENS: ${suf.length} escenarios`);
@@ -180,7 +180,8 @@ async function ensemble(S) {
     if (!ix.length || ix.length < ts.length / 2) return null;
     const por = hora.map(hs => {
       const x = ix.map(i => hs[i]), cotas = x.map(y => y.cota).filter(c => c !== null);
-      return { lluvia: x.reduce((s, y) => s + y.pr, 0), nieve: x.reduce((s, y) => s + y.ncuaja, 0), cuaja: x.reduce((s, y) => s + y.cuaja, 0),
+      const fuerte = x.reduce((a, y) => (y.racha > a.racha ? y : a), x[0]);   // la hora de su racha más fuerte
+      return { dir: fuerte.dir, lluvia: x.reduce((s, y) => s + y.pr, 0), nieve: x.reduce((s, y) => s + y.ncuaja, 0), cuaja: x.reduce((s, y) => s + y.cuaja, 0),
         racha: Math.max(...x.map(y => y.racha)), cota: cotas.length ? Math.min(...cotas) : null };
     });
     const n = por.length, prob = f => Math.round(100 * por.filter(f).length / n), cotas = por.map(x => x.cota).filter(c => c !== null);
@@ -193,6 +194,7 @@ async function ensemble(S) {
       p_nv: Object.fromEntries([1, 5, 10].map(u => [u, prob(x => x.nieve > u)])),
       cota: cotas.length >= 5 ? Math.round(pct(cotas, 50) / 50) * 50 : null,
       racha_p50: Math.round(pct(por.map(x => x.racha), 50)), racha_p90: Math.round(pct(por.map(x => x.racha), 90)),
+      ...dirRacha(por),
     };
   };
 }
@@ -201,10 +203,25 @@ async function ensemble(S) {
 const nivProb = p => (p >= 60 ? 3 : p >= 30 ? 2 : p >= 10 ? 1 : 0);
 // Nieve con el ensemble: alto si es fácil pasar de 5 cm, moderado si es fácil pasar de 1 cm (o posible de 5), bajo si es posible algo
 const nivNieveEns = e => (e.p_nv[5] >= 30 || e.p_nv[10] >= 10 ? 3 : e.p_nv[1] >= 30 || e.p_nv[5] >= 10 ? 2 : e.p_nv[1] >= 10 || e.p_cuaja >= 10 ? 1 : 0);
+/* De dónde viene la racha: media (de vectores, pesada por la racha) de la dirección de cada escenario a la hora de su
+ * racha más fuerte. racha_dir en grados (de dónde sopla, 0 = norte); racha_acuerdo de 0 a 1 (1: todos igual). Con
+ * poco acuerdo (< 0,5), la dirección no se da (null): «variable». */
+function dirRacha(por) {
+  let x = 0, y = 0, w = 0;
+  for (const p of por) {
+    if (p.dir === null || p.dir === undefined) continue;
+    const a = p.dir * Math.PI / 180;
+    x += p.racha * Math.sin(a); y += p.racha * Math.cos(a); w += p.racha;
+  }
+  if (!w) return { racha_dir: null, racha_acuerdo: null };
+  const acuerdo = Math.hypot(x, y) / w;
+  return { racha_dir: acuerdo >= 0.5 ? (Math.round(Math.atan2(x, y) * 180 / Math.PI) + 360) % 360 : null, racha_acuerdo: Math.round(acuerdo * 100) / 100 };
+}
+
 function conEnsemble(r, e) {
   if (!e || r.vacia) return r;
   return { ...r, ens: e, lluvia: e.lluvia_p50, nieve: nivNieveEns(e), nieve_cm: e.nieve_p50, cota: e.cota,
-    racha: e.racha_p50, racha_max: e.racha_p90, viento: Math.max(nivRacha(e.racha_p50), nivRacha(e.racha_p90) - 1) };
+    racha: e.racha_p50, racha_max: e.racha_p90, racha_dir: e.racha_dir, viento: Math.max(nivRacha(e.racha_p50), nivRacha(e.racha_p90) - 1) };
 }
 
 /* Nubosidad hora a hora: AROME HD hoy y mañana; el tercer día, ECMWF IFS. {t (s): {baja, media, alta, niebla, m}} */
