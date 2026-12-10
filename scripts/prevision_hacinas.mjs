@@ -245,13 +245,17 @@ function cieloDelDia(D, nub, ens, tormentaProbable) {
   if (ens && ens.p_lluvia >= 60) return c('lluvia', 'Lluvia', false);
   if (pocas) return null;
   if (ens && ens.p_lluvia >= 30) return c(noche ? 'nube' : 'chubasco', 'Posible lluvia');
-  // Niebla: solo las barras; con nubes medias por encima (la mitad de las horas de niebla, del 50 % o más), nube y niebla
-  if (niebla >= hs.length / 2) {
-    const conMedias = hs.filter(x => x.niebla && x.media >= 50).length >= niebla / 2;
-    return conMedias ? c('niebla_nube', 'Niebla y nubes por encima') : c('niebla', 'Niebla');
-  }
+  if (niebla >= hs.length / 2) return c('niebla', 'Niebla');   // solo las barras, haya o no nubes por encima
   const nb = nieblaMan >= 3 ? ', nieblas por la mañana' : '';
-  if (media < 20 && altas >= 40) return c(noche ? 'luna' : 'sol_velo', (noche ? 'Despejado, con nubes altas' : 'Sol con nubes altas') + nb);
+  // Sin nubes bajas (fuera de las horas de niebla, que ya van en «nieblas por la mañana») el sol se ve, más o menos
+  // velado: con nubes medias, más tapado; con solo altas, un velo fino (decidido el 10/12/2026)
+  const sinNiebla = hs.filter(x => !x.niebla);
+  const prom = k => sinNiebla.reduce((s, x) => s + x[k], 0) / (sinNiebla.length || 1);
+  if (sinNiebla.length && prom('baja') < 20) {
+    if (prom('media') >= 40) return c(noche ? 'luna_nube' : 'sol_velo2', (noche ? 'Nubes medias' : 'Sol velado por nubes medias') + nb);
+    if (altas >= 40) return c(noche ? 'luna' : 'sol_velo', (noche ? 'Despejado, con nubes altas' : 'Sol con nubes altas') + nb);
+    return c(noche ? 'luna' : 'sol', 'Despejado' + nb);
+  }
   if (media < 20) return c(noche ? 'luna' : 'sol', 'Despejado' + nb);
   if (media < 50) return c(noche ? 'luna_nube' : 'sol_nube', 'Poco nuboso' + nb);
   if (media < 80) return c('nube', 'Nuboso' + nb);
