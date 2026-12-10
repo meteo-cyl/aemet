@@ -238,8 +238,9 @@ function cieloDelDia(D, nub, ens, tormentaProbable) {
   const niebla = hs.filter(x => x.niebla).length, nieblaMan = ts.filter(t => { const hr = horaDe(t * 1000); return hr >= 5 && hr <= 11 && nub[t]?.niebla; }).length;
   // Si el AROME HD no llega al final del día, se dice hasta qué hora es (las precipitaciones, del ensemble, sí llegan)
   const cubiertas = (dia.length ? dia : ts).filter(t => nub[t]);
-  const hasta = cubiertas.length < (dia.length ? dia : ts).length && cubiertas.length ? ` (hasta las ${horaDe(Math.max(...cubiertas) * 1000) + 1} h)` : '';
-  const c = (icono, txt, conHasta = true) => ({ icono, txt: txt + (conHasta ? hasta : ''), nubes: pocas ? null : Math.round(media), altas: pocas ? null : Math.round(altas), niebla_h: niebla });
+  // (va aparte, «hasta»: pegado al texto, «Niebla (hasta las 14 h)» parecía que la niebla se iba a las 14 h)
+  const hasta = cubiertas.length < (dia.length ? dia : ts).length && cubiertas.length ? horaDe(Math.max(...cubiertas) * 1000) + 1 : null;
+  const c = (icono, txt, conHasta = true) => ({ icono, txt, hasta: conHasta ? hasta : null, nubes: pocas ? null : Math.round(media), altas: pocas ? null : Math.round(altas), niebla_h: niebla });
   if (tormentaProbable) return c('tormenta', 'Tormentas', false);
   if (ens && ens.p_nv && ens.p_nv[1] >= 50) return c('nieve', 'Nieve', false);
   if (ens && ens.p_lluvia >= 60) return c('lluvia', 'Lluvia', false);
