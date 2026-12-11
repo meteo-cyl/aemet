@@ -104,7 +104,8 @@ const cielo = c => (c < 25 ? 'despejado' : c >= 70 ? 'cubierto' : 'nubes');
 async function temperaturas() {
   const base = { latitude: LAT, longitude: LON, timeformat: 'unixtime' };
   const hd = await pedir('AROME HD', `https://api.open-meteo.com/v1/forecast?${new URLSearchParams({ ...base, models: 'meteofrance_arome_france_hd',
-    hourly: 'temperature_2m,wind_gusts_10m,wind_direction_10m', forecast_hours: 60, past_hours: 0 })}`, 'PREV_HD');
+    // Desde las 0 h de hoy (no desde ahora), para que la mínima y la máxima de hoy sean las del día entero
+    hourly: 'temperature_2m,wind_gusts_10m,wind_direction_10m', forecast_hours: 60, past_hours: horaDe(Date.now()) + 1 })}`, 'PREV_HD');
   const ifs = await pedir('ECMWF IFS', `https://api.open-meteo.com/v1/forecast?${new URLSearchParams({ ...base, models: 'ecmwf_ifs025',
     hourly: 'temperature_2m,cloud_cover,wind_speed_10m', forecast_days: 4, past_days: 1 })}`, 'PREV_IFS');
   const crudo = {}, tipo = {}, ifsT = {};
@@ -422,6 +423,14 @@ async function main() {
         tmin_modelo: crudos.length ? r1(Math.min(...crudos)) : null, tmax_modelo: crudos.length ? r1(Math.max(...crudos)) : null };
       const e = f => (ens && f.length ? ens(f.map(h => h.ts)) : null);
       const r = conEnsemble(resumen(hs), e(hs));
+      // Hoy, la mínima y la máxima son las previstas para el día entero (desde las 0 h), no las de lo que queda:
+      // a media mañana no puede pasar a ser mínima la temperatura de ahora
+      const entero = D.fecha === dia(ahora) ? Object.entries(tc.h).filter(([t]) => dia(t * 1000) === D.fecha).map(([, x]) => x) : [];
+      if (entero.length > hs.length) {
+        r.tmin = r1(Math.min(...entero.map(x => x.t))); r.tmax = r1(Math.max(...entero.map(x => x.t))); r.helada = nivHelada(r.tmin);
+        temp.tmin_modelo = r1(Math.min(...entero.map(x => x.crudo))); temp.tmax_modelo = r1(Math.max(...entero.map(x => x.crudo)));
+        temp.entero = true;
+      }
       const tor = x => (x.sondeo >= 1 ? 1 : 0) + (x.rayos > 0 ? 1 : 0);
       // Hora (de España) en que empieza a llover o nevar, si empieza ya avanzado el periodo (2 h o más después de su
       // comienzo): «desde las 20 h, aprox.», para que no se lea «lluvia» en todo el día
