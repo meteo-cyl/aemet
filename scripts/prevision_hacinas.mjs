@@ -217,7 +217,7 @@ async function ensemble(S) {
     });
     const n = por.length, prob = f => Math.round(100 * por.filter(f).length / n), cotas = por.map(x => x.cota).filter(c => c !== null);
     const umbral = um ?? (ix.length > 8 ? 1 : 0.5);   // en el día, 1 mm; en una franja de 6 h, medio
-    return {
+    const out = {
       p_lluvia: prob(x => x.lluvia >= umbral), lluvia_p50: r1(pct(por.map(x => x.lluvia), 50)), lluvia_p90: r1(pct(por.map(x => x.lluvia), 90)),
       p_cuaja: prob(x => x.cuaja >= umbral),
       // Que nieve en Hacinas (caigan copos, cuajen o no): medio litro de precipitación como nieve en el día (0,3 en 6 h)
@@ -225,16 +225,23 @@ async function ensemble(S) {
       // Probabilidad (% de escenarios) de pasar de cada umbral: lluvia en l/m², nieve que cuaja en Hacinas en cm
       p_ll: Object.fromEntries([5, 10, 20].map(u => [u, prob(x => x.lluvia > u)])),
       p_nv: Object.fromEntries([1, 5, 10].map(u => [u, prob(x => x.nieve > u)])),
-      // Cota donde cuaja (la más baja de cada escenario en ese rato, solo de los que dan precipitación): la normal
-      // (mediana), la baja (solo 1 de cada 10 la deja más abajo) y la alta (1 de cada 10, más arriba); y en qué % de
-      // escenarios cae algo (si no precipita, la cota no dice nada)
+      // Cota donde cuaja (la más baja de cada escenario en ese rato, solo de los que dan precipitación): la mediana
+      // (cota, para la nieve del día), la media de los escenarios, la del escenario más frío y en qué % de los 51
+      // escenarios cae algo y en qué % cuaja en el pueblo (precipitación con la cota a la altura de Hacinas o más abajo)
       cota: cotas.length >= 5 ? Math.round(pct(cotas, 50) / 50) * 50 : null,
-      cota_b: cotas.length >= 5 ? Math.round(pct(cotas, 10) / 50) * 50 : null,
-      cota_a: cotas.length >= 5 ? Math.round(pct(cotas, 90) / 50) * 50 : null,
+      cota_media: cotas.length >= 5 ? Math.round(cotas.reduce((s, c) => s + c, 0) / cotas.length / 50) * 50 : null,
+      cota_min: cotas.length >= 5 ? Math.round(Math.min(...cotas) / 50) * 50 : null,
       cota_p: Math.round(100 * cotas.length / n),
+      cota_pueblo: Math.round(100 * cotas.filter(c => c <= ALTITUD).length / n),
       racha_p50: Math.round(pct(por.map(x => x.racha), 50)), racha_p90: Math.round(pct(por.map(x => x.racha), 90)),
       ...dirRacha(por),
     };
+    // Que cuaje (y más de 1, 5 o 10 cm) nunca puede ser más probable que que nieve, ni 5 cm más que 1 cm: si por
+    // la nieve que da el modelo saliera al revés, se recorta
+    out.p_cuaja = Math.min(out.p_cuaja, out.p_nieva);
+    let tope = out.p_nieva;
+    for (const u of [1, 5, 10]) { out.p_nv[u] = Math.min(out.p_nv[u], tope); tope = out.p_nv[u]; }
+    return out;
   };
   resumir.inicio = inicio;
   // Una hora: la racha mediana de los escenarios y su dirección (para el tercer día, hora a hora)
@@ -483,7 +490,7 @@ async function main() {
         const ci = cieloDelDia({ franjas: [f] }, nub, rf.ens, (rf.sondeo >= 1 ? 1 : 0) + (rf.rayos > 0 ? 1 : 0), rf.viento, k * 3 + 1.5 < 8 || k * 3 + 1.5 >= 19);
         return { t: Math.min(...f.map(h => h.ts)), de: k * 3, icono: ci ? ci.icono : null, txt: ci ? ci.txt : null,
           ...(e ? { p_lluvia: e.p_lluvia, p_nieva: e.p_nieva, p_cuaja: e.p_cuaja, ll50: e.lluvia_p50, ll90: e.lluvia_p90,
-            cota: e.cota, cota_b: e.cota_b, cota_a: e.cota_a, cota_p: e.cota_p } : {}) };
+            cota_media: e.cota_media, cota_min: e.cota_min, cota_p: e.cota_p, cota_pueblo: e.cota_pueblo } : {}) };
       });
     }),
     // Nubosidad hora a hora (desde ahora, 4 días): [t, baja, media, alta, niebla, 1 si es del ECMWF IFS]
