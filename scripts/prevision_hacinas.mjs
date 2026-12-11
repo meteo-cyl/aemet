@@ -226,13 +226,13 @@ async function ensemble(S) {
       p_ll: Object.fromEntries([5, 10, 20].map(u => [u, prob(x => x.lluvia > u)])),
       p_nv: Object.fromEntries([1, 5, 10].map(u => [u, prob(x => x.nieve > u)])),
       // Cota donde cuaja (la más baja de cada escenario en ese rato, solo de los que dan precipitación): la mediana
-      // (cota, para la nieve del día), la media de los escenarios, la del escenario más frío y en qué % de los 51
-      // escenarios cae algo y en qué % cuaja en el pueblo (precipitación con la cota a la altura de Hacinas o más abajo)
+      // (cota, para la nieve del día), la media de los escenarios, la del más optimista (la más baja) y la del menos
+      // optimista (la más alta), y cuántos escenarios de cuántos dan precipitación (con los que se calcula)
       cota: cotas.length >= 5 ? Math.round(pct(cotas, 50) / 50) * 50 : null,
       cota_media: cotas.length >= 5 ? Math.round(cotas.reduce((s, c) => s + c, 0) / cotas.length / 50) * 50 : null,
       cota_min: cotas.length >= 5 ? Math.round(Math.min(...cotas) / 50) * 50 : null,
-      cota_p: Math.round(100 * cotas.length / n),
-      cota_pueblo: Math.round(100 * cotas.filter(c => c <= ALTITUD).length / n),
+      cota_max: cotas.length >= 5 ? Math.round(Math.max(...cotas) / 50) * 50 : null,
+      cota_n: cotas.length, cota_de: n,
       racha_p50: Math.round(pct(por.map(x => x.racha), 50)), racha_p90: Math.round(pct(por.map(x => x.racha), 90)),
       ...dirRacha(por),
     };
@@ -490,7 +490,7 @@ async function main() {
         const ci = cieloDelDia({ franjas: [f] }, nub, rf.ens, (rf.sondeo >= 1 ? 1 : 0) + (rf.rayos > 0 ? 1 : 0), rf.viento, k * 3 + 1.5 < 8 || k * 3 + 1.5 >= 19);
         return { t: Math.min(...f.map(h => h.ts)), de: k * 3, icono: ci ? ci.icono : null, txt: ci ? ci.txt : null,
           ...(e ? { p_lluvia: e.p_lluvia, p_nieva: e.p_nieva, p_cuaja: e.p_cuaja, ll50: e.lluvia_p50, ll90: e.lluvia_p90,
-            cota_media: e.cota_media, cota_min: e.cota_min, cota_p: e.cota_p, cota_pueblo: e.cota_pueblo } : {}) };
+            cota_media: e.cota_media, cota_min: e.cota_min, cota_max: e.cota_max, cota_n: e.cota_n, cota_de: e.cota_de } : {}) };
       });
     }),
     // Nubosidad hora a hora (desde ahora, 4 días): [t, baja, media, alta, niebla, 1 si es del ECMWF IFS]
