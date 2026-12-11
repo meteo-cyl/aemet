@@ -184,7 +184,10 @@ async function ensemble(S) {
     return { ef: c.eficiente === null ? null : elev + c.eficiente, nv: c.cota === null ? null : elev + c.cota };
   };
   // Isoterma de 0 °C (m sobre el mar): la más alta a la que se pasa de positivo a negativo subiendo, interpolando
-  // entre el suelo (2 m) y los niveles de presión; si hiela ya en el suelo y por encima, la altura del suelo del modelo
+  // entre el suelo (2 m) y los niveles de presión; si hiela ya en el suelo y por encima, la altura del suelo del modelo.
+  // Con inversión puede haber otra más abajo: si en el suelo está bajo cero y más arriba hay una capa sobre cero, inv
+  // es hasta dónde llega el aire bajo cero pegado al suelo, y calida la temperatura más alta de esa capa templada
+  // (con más de +1 °C la nieve se funde al cruzarla y, si cae al suelo helado, se congela: lluvia engelante)
   const iso0 = (m, i) => {
     const t2 = v('temperature_2m', m, i);
     if (t2 === null) return null;
@@ -194,11 +197,20 @@ async function ensemble(S) {
       if (t !== null && z !== null && z > elev) pts.push({ z, t });
     }
     pts.sort((a, z) => a.z - z.z);
+    let iso = pts[0].t < 0 ? elev : null;   // todo bajo cero: en el suelo; todo por encima de cero: más alta que 500 hPa
     for (let k = pts.length - 1; k > 0; k--) {
       const lo = pts[k - 1], hi = pts[k];
-      if (lo.t >= 0 && hi.t < 0) return lo.z + (hi.z - lo.z) * lo.t / (lo.t - hi.t);
+      if (lo.t >= 0 && hi.t < 0) { iso = lo.z + (hi.z - lo.z) * lo.t / (lo.t - hi.t); break; }
     }
-    return pts[0].t < 0 ? elev : null;   // todo bajo cero: en el suelo; todo por encima de cero: más alta que 500 hPa
+    let inv = null, calida = null;
+    if (t2 < 0) {
+      for (let k = 1; k < pts.length; k++) {
+        const lo = pts[k - 1], hi = pts[k];
+        if (lo.t < 0 && hi.t >= 0) { inv = lo.z + (hi.z - lo.z) * (0 - lo.t) / (hi.t - lo.t); break; }
+      }
+      if (inv !== null) calida = Math.max(...pts.filter(q => q.z > inv && (iso === null || q.z <= iso)).map(q => q.t));
+    }
+    return { iso, inv, calida };
   };
   // Hora a hora y escenario a escenario: lluvia, nieve, lo que cae como nieve que cuaja en Hacinas, racha, cota
   const pos = new Map(h.time.map((t, i) => [t, i]));
@@ -207,7 +219,10 @@ async function ensemble(S) {
     const cuaja = cota !== null && cota <= ALTITUD;                    // a esa hora la nieve cuaja en Hacinas
     const nieva = cuaja || (cs !== null && cs.nv !== null && cs.nv <= ALTITUD);   // caen copos, cuajen o no
     return { pr, sn: v('snowfall', m, i) ?? 0, cuaja: cuaja ? pr : 0, nieva: nieva ? pr : 0, ncuaja: cuaja ? v('snowfall', m, i) ?? 0 : 0,
-      racha: v('wind_gusts_10m', m, i) ?? 0, dir: v('wind_direction_10m', m, i), cota, iso: iso0(m, i) };
+      racha: v('wind_gusts_10m', m, i) ?? 0, dir: v('wind_direction_10m', m, i), cota,
+      ...(z => ({ iso: z ? z.iso : null, inv: z ? z.inv : null,
+        // Lluvia engelante: precipitación con el suelo bajo cero y una capa de más de +1 °C por encima
+        eng: !!(z && z.inv !== null && z.calida !== null && z.calida > 1 && pr >= 0.1) }))(iso0(m, i)) };
   }));
   const pct = (a, p) => { const s = [...a].sort((x, y) => x - y); return s[Math.min(s.length - 1, Math.floor(p / 100 * s.length))]; };
   console.log(`ECMWF ENS: ${suf.length} escenarios`);
@@ -231,7 +246,9 @@ async function ensemble(S) {
       const fuerte = x.reduce((a, y) => (y.racha > a.racha ? y : a), x[0]);   // la hora de su racha más fuerte
       return { dir: fuerte.dir, nieva: x.reduce((s, y) => s + y.nieva, 0), lluvia: x.reduce((s, y) => s + y.pr, 0), nieve: x.reduce((s, y) => s + y.ncuaja, 0), cuaja: x.reduce((s, y) => s + y.cuaja, 0),
         racha: Math.max(...x.map(y => y.racha)), cota: cotas.length ? Math.min(...cotas) : null,
-        iso: (is => (is.length ? Math.min(...is) : null))(x.map(y => y.iso).filter(c => c !== null)) };
+        iso: (is => (is.length ? Math.min(...is) : null))(x.map(y => y.iso).filter(c => c !== null)),
+        inv: (is => (is.length ? Math.max(...is) : null))(x.map(y => y.inv).filter(c => c !== null)),   // hasta dónde llega, lo más
+        eng: x.some(y => y.eng) };
     });
     const n = por.length, prob = f => Math.round(100 * por.filter(f).length / n), cotas = por.map(x => x.cota).filter(c => c !== null);
     const umbral = um ?? (ix.length > 8 ? 1 : 0.5);   // en el día, 1 mm; en una franja de 6 h, medio
@@ -255,6 +272,10 @@ async function ensemble(S) {
       // escenarios, y de cuántos
       ...(isos => (isos.length >= 5 ? { iso_media: Math.round(isos.reduce((s2, c) => s2 + c, 0) / isos.length / 50) * 50,
         iso_min: Math.round(Math.min(...isos) / 50) * 50, iso_max: Math.round(Math.max(...isos) / 50) * 50, iso_n: isos.length } : {}))(por.map(x => x.iso).filter(c => c !== null)),
+      // Inversión (bajo cero en el suelo y sobre cero más arriba): en cuántos escenarios y hasta dónde llega el aire
+      // bajo cero, de media; y en cuántos hay lluvia engelante
+      ...(invs => ({ inv_n: invs.length, inv_media: invs.length ? Math.round(invs.reduce((s2, c) => s2 + c, 0) / invs.length / 50) * 50 : null }))(por.map(x => x.inv).filter(c => c !== null)),
+      eng_n: por.filter(x => x.eng).length,
       racha_p50: Math.round(pct(por.map(x => x.racha), 50)), racha_p90: Math.round(pct(por.map(x => x.racha), 90)),
       ...dirRacha(por),
     };
@@ -512,7 +533,7 @@ async function main() {
         const ci = cieloDelDia({ franjas: [f] }, nub, rf.ens, (rf.sondeo >= 1 ? 1 : 0) + (rf.rayos > 0 ? 1 : 0), rf.viento, k * 3 + 1.5 < 8 || k * 3 + 1.5 >= 19);
         return { t: Math.min(...f.map(h => h.ts)), de: k * 3, icono: ci ? ci.icono : null, txt: ci ? ci.txt : null,
           ...(e ? { p_lluvia: e.p_lluvia, p_nieva: e.p_nieva, p_cuaja: e.p_cuaja, ll50: e.lluvia_p50, ll90: e.lluvia_p90,
-            iso_media: e.iso_media, iso_min: e.iso_min, iso_max: e.iso_max, iso_n: e.iso_n } : {}) };
+            iso_media: e.iso_media, iso_min: e.iso_min, iso_max: e.iso_max, iso_n: e.iso_n, inv_n: e.inv_n, inv_media: e.inv_media, eng_n: e.eng_n } : {}) };
       });
     }),
     // Nubosidad hora a hora (desde ahora, 4 días): [t, baja, media, alta, niebla, 1 si es del ECMWF IFS]
