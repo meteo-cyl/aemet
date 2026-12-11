@@ -105,11 +105,13 @@ async function temperaturas() {
   const base = { latitude: LAT, longitude: LON, timeformat: 'unixtime' };
   const hd = await pedir('AROME HD', `https://api.open-meteo.com/v1/forecast?${new URLSearchParams({ ...base, models: 'meteofrance_arome_france_hd',
     // Desde las 0 h de hoy (no desde ahora), para que la mínima y la máxima de hoy sean las del día entero
-    hourly: 'temperature_2m,wind_gusts_10m,wind_direction_10m', forecast_hours: 60, past_hours: horaDe(Date.now()) + 1 })}`, 'PREV_HD');
+    hourly: 'temperature_2m,wind_speed_10m,wind_gusts_10m,wind_direction_10m', forecast_hours: 60, past_hours: horaDe(Date.now()) + 1 })}`, 'PREV_HD');
   const ifs = await pedir('ECMWF IFS', `https://api.open-meteo.com/v1/forecast?${new URLSearchParams({ ...base, models: 'ecmwf_ifs025',
-    hourly: 'temperature_2m,cloud_cover,wind_speed_10m', forecast_days: 4, past_days: 1 })}`, 'PREV_IFS');
+    hourly: 'temperature_2m,cloud_cover,wind_speed_10m,wind_direction_10m', forecast_days: 4, past_days: 1 })}`, 'PREV_IFS');
   const crudo = {}, tipo = {}, ifsT = {};
+  const viento = {};   // viento medio (no racha) a 10 m: AROME HD hoy y mañana; el tercer día, ECMWF IFS. {t: {v, dir}}
   if (ifs) ifs.hourly.time.forEach((t, i) => {
+    if (ifs.hourly.wind_speed_10m[i] != null) viento[t] = { v: ifs.hourly.wind_speed_10m[i], dir: ifs.hourly.wind_direction_10m?.[i] ?? null };
     const v = ifs.hourly.temperature_2m[i];
     if (v !== null) { crudo[t] = { t: v, modelo: 'ecmwf' }; ifsT[t] = v; }
     const d = dia(t * 1000), hr = horaDe(t * 1000), per = hr <= 8 ? 'noche' : hr >= 11 && hr <= 17 ? 'dia' : null;
@@ -122,6 +124,7 @@ async function temperaturas() {
     if (esTercero(t)) return;
     if (hd.hourly.temperature_2m[i] !== null) crudo[t] = { t: hd.hourly.temperature_2m[i], modelo: 'arome_hd' };
     if (hd.hourly.wind_gusts_10m?.[i] != null) racha[t] = { r: hd.hourly.wind_gusts_10m[i], dir: hd.hourly.wind_direction_10m?.[i] ?? null };
+    if (hd.hourly.wind_speed_10m?.[i] != null) viento[t] = { v: hd.hourly.wind_speed_10m[i], dir: hd.hourly.wind_direction_10m?.[i] ?? null };
   });
   const media = a => a.reduce((s, x) => s + x, 0) / a.length;
   const clase = {};
@@ -155,7 +158,7 @@ async function temperaturas() {
     x.t = r1((1 - w) * x.t + w * (ifsT[t] + ce));
   }
   console.log(`Temperatura: ${Object.values(out).filter(x => x.modelo === 'arome_hd').length} h de AROME HD y ${Object.values(out).filter(x => x.modelo === 'ecmwf').length} h de ECMWF IFS, corregidas`);
-  return { h: out, clase, racha };
+  return { h: out, clase, racha, viento };
 }
 
 /* Ensemble del ECMWF (51 escenarios), para lluvia, nieve y rachas. Devuelve resumir(horas): con esas horas (s),
@@ -436,6 +439,14 @@ function resumen(hs) {
     lluvia: r1(hs.reduce((s, h) => s + h.lluvia, 0)),
     helada: nivHelada(tmin), tmin: r1(tmin), tmax: r1(Math.max(...hs.map(h => h.t))),
     racha: Math.round(racha), viento: nivRacha(racha),
+    // Viento medio de esas horas y de dónde sopla (media de vectores; null si cambia tanto que no hay una dirección clara)
+    ...(vs => {
+      if (!vs.length) return { viento_medio: null, viento_dir: null };
+      let a = 0, b = 0;
+      for (const h of vs) if (h.vdir != null) { a += h.vmed * Math.sin(h.vdir * Math.PI / 180); b += h.vmed * Math.cos(h.vdir * Math.PI / 180); }
+      const vm = vs.reduce((s2, h) => s2 + h.vmed, 0) / vs.length, acuerdo = vm ? Math.hypot(a, b) / vs.length / vm : 0;
+      return { viento_medio: Math.round(vm), viento_dir: acuerdo >= 0.5 ? (Math.round(Math.atan2(a, b) * 180 / Math.PI) + 360) % 360 : null };
+    })(hs.filter(h => h.vmed != null)),
     // Rachas del AROME HD si cubre todas las horas (hoy y mañana); si no, las pone el ensemble (conEnsemble)
     racha_hd: hs.every(h => h.rhd), racha_dir: fuerte.rdir ?? null,
   };
@@ -464,6 +475,7 @@ async function main() {
     if (!x.modelo) continue;   // el tercer día sin ARPEGE: esa hora no sale
     if (tc.h[t]) { x.t = tc.h[t].t; x.tcrudo = tc.h[t].crudo; x.tfuente = tc.h[t].modelo; }   // temperatura: AROME HD / ECMWF IFS corregidos
     if (tc.racha[t]) { x.racha = tc.racha[t].r; x.rdir = tc.racha[t].dir; x.rhd = true; }       // racha: AROME HD hoy y mañana
+    if (tc.viento[t]) { x.vmed = tc.viento[t].v; x.vdir = tc.viento[t].dir; }                     // viento medio
     if (!dias.has(d)) dias.set(d, { fecha: d, franjas: [[], [], [], []] });
     dias.get(d).franjas[Math.floor(hr / 6)].push({ ...x, hr, ts: t, rayos: ry.h[t] || 0 });
   }
