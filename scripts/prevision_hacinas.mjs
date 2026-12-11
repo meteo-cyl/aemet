@@ -442,6 +442,14 @@ async function main() {
       };
       return { fecha: D.fecha, desde: Math.min(...hs.map(h => h.hr)), ...r, temp,
         cielo: cieloDelDia(D, nub, r.ens, tor(r), r.viento), empieza: empieza(hs),
+        // El cielo por la mañana (8 a 14 h) y por la tarde (14 a 20 h), para la cabecera de la tabla; hoy, solo lo que
+        // queda (si quedan 2 horas o más de esa mitad)
+        mitades: [[8, 14, 'Mañana'], [14, 20, 'Tarde']].map(([de, a, nombre]) => {
+          const f = hs.filter(h => h.hr >= de && h.hr < a);
+          if (f.length < 2) return null;
+          const rf = conEnsemble(resumen(f), e(f)), ci = cieloDelDia({ franjas: [f] }, nub, rf.ens, tor(rf), rf.viento, false);
+          return ci ? { de, a, nombre, ...ci, txt: ci.txt.replace(', nieblas por la mañana', de === 8 ? ', nieblas' : '') } : null;
+        }).filter(Boolean),
         franjas: D.franjas.map((f, k) => {
           const rf = conEnsemble(resumen(f), e(f));
           return { de: k * 6, a: k * 6 + 6, ...rf,
