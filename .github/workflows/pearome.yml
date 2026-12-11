@@ -5,9 +5,11 @@
 # en unos segundos.
 #
 # Sin programación de GitHub (no arrancaba): la lanza la tarea programada (cron) del hosting, que abre
-# lanzar_aemet.php en la carpeta del visor, solo a horas fijas: 4 h 45 después de cada pasada (07:45, 13:45, 19:45
-# y 01:45 UTC), con la pasada ya entera, y otra vez una hora después por si acaso. Antes era cada hora y gastaba
-# cupo de Météo-France pidiendo la lista de pasadas. También se puede lanzar a mano (Run workflow).
+# lanzar_aemet.php en la carpeta del visor, solo a horas fijas. Desde el 11/12/2026, solo dos pasadas al día, la de
+# 21 y la de 09 UTC (PASADAS_UTC en el script): a las 01:45 y 13:45 UTC, con la pasada ya entera, y otra vez casi 6 h
+# después (07:30 y 19:30 UTC), cuando la primera ya ha acabado seguro, para terminar lo bajado a medias si se cortó.
+# Con cuatro al día no cabían: Météo-France deja pasar unas 2 peticiones por minuto y cada pasada tarda unas 5 h.
+# También se puede lanzar a mano (Run workflow).
 # Es un repositorio público: no gasta minutos.
 # Secretos: METEOFRANCE_CLAVE (el APPLICATION_ID del portal de Météo-France) y los de la subida al visor
 # (VISOR_PASSWORD, FTP_HOST, FTP_USER, FTP_PASSWORD), los mismos que usa la de AEMET.

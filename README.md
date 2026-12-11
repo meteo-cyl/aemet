@@ -30,10 +30,12 @@ publica la Junta; aquí solo se reordenan y se calculan la máxima, la mínima y
 
 ## Ensemble de AROME (PE-AROME)
 
-Cada hora mira si Météo-France ha sacado una pasada nueva del ensemble de AROME (25 miembros, 2,5 km, unas
-48 h; pasadas de las 03, 09, 15 y 21 UTC) y, si la hay, la deja en la rama [`pearome`](../../tree/pearome):
-temperatura a 2 m, precipitación y nieve de cada hora y cada miembro, en una rejilla de 0,1° sobre Castilla
-y León (`datos/pearome/`, ver `scripts/descargar_pearome.py`).
+Dos veces al día baja una pasada del ensemble de AROME de Météo-France (25 miembros, 2,5 km, unas 48 h): la de
+las 21 UTC (en el visor hacia las 8 de la mañana) y la de las 09 UTC (hacia las 8 de la tarde). Météo-France saca
+también las de 03 y 15 UTC, pero ahora deja pasar tan pocas peticiones que cada pasada tarda unas 5 h y no caben
+las cuatro. La deja en la rama [`pearome`](../../tree/pearome): temperatura a 2 m, precipitación y nieve cada
+6 h y de cada miembro, en una rejilla de 0,1° sobre Castilla y León (`datos/pearome/`, ver
+`scripts/descargar_pearome.py`).
 
 **Fuente: Météo-France**, API «Modèle AROME Prévision d'Ensemble» del
 [portal de APIs de Météo-France](https://portail-api.meteofrance.fr), con
