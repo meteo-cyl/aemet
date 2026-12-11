@@ -225,7 +225,13 @@ async function ensemble(S) {
       // Probabilidad (% de escenarios) de pasar de cada umbral: lluvia en l/m², nieve que cuaja en Hacinas en cm
       p_ll: Object.fromEntries([5, 10, 20].map(u => [u, prob(x => x.lluvia > u)])),
       p_nv: Object.fromEntries([1, 5, 10].map(u => [u, prob(x => x.nieve > u)])),
+      // Cota donde cuaja (la más baja de cada escenario en ese rato, solo de los que dan precipitación): la normal
+      // (mediana), la baja (solo 1 de cada 10 la deja más abajo) y la alta (1 de cada 10, más arriba); y en qué % de
+      // escenarios cae algo (si no precipita, la cota no dice nada)
       cota: cotas.length >= 5 ? Math.round(pct(cotas, 50) / 50) * 50 : null,
+      cota_b: cotas.length >= 5 ? Math.round(pct(cotas, 10) / 50) * 50 : null,
+      cota_a: cotas.length >= 5 ? Math.round(pct(cotas, 90) / 50) * 50 : null,
+      cota_p: Math.round(100 * cotas.length / n),
       racha_p50: Math.round(pct(por.map(x => x.racha), 50)), racha_p90: Math.round(pct(por.map(x => x.racha), 90)),
       ...dirRacha(por),
     };
@@ -476,7 +482,8 @@ async function main() {
         const rf = conEnsemble(resumen(f), e);
         const ci = cieloDelDia({ franjas: [f] }, nub, rf.ens, (rf.sondeo >= 1 ? 1 : 0) + (rf.rayos > 0 ? 1 : 0), rf.viento, k * 3 + 1.5 < 8 || k * 3 + 1.5 >= 19);
         return { t: Math.min(...f.map(h => h.ts)), de: k * 3, icono: ci ? ci.icono : null, txt: ci ? ci.txt : null,
-          ...(e ? { p_lluvia: e.p_lluvia, p_nieva: e.p_nieva, p_cuaja: e.p_cuaja, ll50: e.lluvia_p50, ll90: e.lluvia_p90 } : {}) };
+          ...(e ? { p_lluvia: e.p_lluvia, p_nieva: e.p_nieva, p_cuaja: e.p_cuaja, ll50: e.lluvia_p50, ll90: e.lluvia_p90,
+            cota: e.cota, cota_b: e.cota_b, cota_a: e.cota_a, cota_p: e.cota_p } : {}) };
       });
     }),
     // Nubosidad hora a hora (desde ahora, 4 días): [t, baja, media, alta, niebla, 1 si es del ECMWF IFS]
