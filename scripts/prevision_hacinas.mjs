@@ -47,7 +47,7 @@ const PUBLICADO = 'https://raw.githubusercontent.com/meteo-cyl/aemet/hacinas/hac
 const HRAYOS = process.env.PREV_HRAYOS || 'https://raw.githubusercontent.com/meteo-cyl/aemet/hrayos/datos/hrayos';
 const LAT = 41.98514, LON = -3.28709, ALTITUD = 1000;   // la estación de Hacinas
 const CADA = 170 * 60e3;   // ~3 h
-const VERSION = 3;         // subirla cuando cambie el cálculo: así se rehace en el siguiente pase, sin esperar las 3 h
+const VERSION = 4;         // subirla cuando cambie el cálculo: así se rehace en el siguiente pase, sin esperar las 3 h
 const TZ = 'Europe/Madrid', H = 3600e3, DIAS = 4;
 const TODOS = [1000, 950, 925, 900, 850, 800, 750, 700, 650, 600, 550, 500, 450, 400, 350, 300, 250, 200, 150, 100];
 const SUPERFICIE = ['temperature_2m', 'dew_point_2m', 'relative_humidity_2m', 'precipitation', 'snowfall', 'wind_speed_10m',
@@ -371,7 +371,8 @@ function conEnsemble(r, e) {
  * «nuboso», no la da ninguno), la nubosidad es la de los despejados y «duda» vale 1: «Sol, con posible niebla» (idea suya,
  * 12/12/2026; el 1/10/2026 fue así e hizo sol). Hasta las 14 h, el de la mañana; hasta las 20 h, el de la tarde; después, el de la noche. Las horas: con el 80 % de nubes bajas o más. */
 const NUBES = ['meteofrance_arome_france_hd', 'knmi_harmonie_arome_europe', 'meteofrance_arpege_europe', 'icon_eu', 'ecmwf_ifs025'], NUBES_CORTOS = 2;
-const NIEBLA_POSIBLE = 25, NIEBLA_PROBABLE = 60;   // %: el 25 ya se escribe «30 %»
+// %: el icono de niebla, desde el 50 (el 45 ya se escribe «50 %»); del 30 al 40, solo «con posible niebla» en el texto (lo pidió él)
+const NIEBLA_TEXTO = 25, NIEBLA_POSIBLE = 45, NIEBLA_PROBABLE = 60;
 async function nubes(nie) {
   const vars = ['cloud_cover_low', 'cloud_cover_mid', 'cloud_cover_high'], out = {}, pn = Object.fromEntries((nie || []).map(x => [x.fecha, x]));
   const d = await pedir('Nubes', `https://api.open-meteo.com/v1/forecast?${new URLSearchParams({ latitude: LAT, longitude: LON, timeformat: 'unixtime',
@@ -385,8 +386,11 @@ async function nubes(nie) {
     const ys = duda ? xs.filter(x => x[0] <= 50) : xs;
     const med = f => ys.reduce((s, x) => s + f(x), 0) / ys.length, baja = med(x => x[0]), hr = horaDe(t * 1000), p = (hr < 14 ? pn[dia(t * 1000)]?.p : hr < 20 ? pn[dia(t * 1000)]?.tarde : pn[dia(t * 1000)]?.noche) ?? 0;
     const hay = p >= NIEBLA_POSIBLE && (duda || baja >= 80);
-    out[t] = { baja: Math.round(baja), media: Math.round(med(x => x[1])), alta: Math.round(med(x => x[2])),
-      tapa: med(x => 100 - (100 - x[0]) * (100 - x[1]) / 100), niebla: hay ? (p >= NIEBLA_PROBABLE ? 2 : 1) : 0, duda: duda && !hay ? 1 : 0, n: xs.length };
+    // pr_: la probabilidad de que haya nubes de cada capa encima, la media de TODOS los modelos (aunque haya duda), de diez
+    // en diez y como mucho 90: es lo que enseña la web al tocar una hora (idea suya, 12/12/2026)
+    const prob = k => Math.min(90, Math.round(xs.reduce((s, x) => s + x[k], 0) / xs.length / 10) * 10);
+    out[t] = { pr_: [prob(0), prob(1), prob(2)], baja: Math.round(baja), media: Math.round(med(x => x[1])), alta: Math.round(med(x => x[2])),
+      tapa: med(x => 100 - (100 - x[0]) * (100 - x[1]) / 100), niebla: hay ? (p >= NIEBLA_PROBABLE ? 2 : 1) : 0, duda: duda && !hay ? 1 : 0, quiza: !hay && p >= NIEBLA_TEXTO && (duda || baja >= 80) ? 1 : 0, n: xs.length };
   });
   console.log(`Nubes: ${Object.keys(out).length} h, ${Object.values(out).filter(x => x.n === NUBES.length).length} de ellas con los cinco modelos; sol o niebla, ${Object.values(out).filter(x => x.duda).length} h; niebla, ${Object.values(out).filter(x => x.niebla).length} h`);
   return out;
@@ -449,7 +453,7 @@ function cieloDelDia(D, nub, ens, tormenta, viento, nocheF) {   // tormenta: 0 n
   const tot = hs.map(x => x.tapa);
   const media = tot.reduce((s, x) => s + x, 0) / tot.length;
   const altas = hs.reduce((s, x) => s + x.alta, 0) / (hs.length || 1);
-  const niebla = hs.filter(x => x.niebla).length, nieblaMan = ts.filter(t => { const hr = horaDe(t * 1000); return hr >= 5 && hr <= 11 && nub[t]?.niebla; }).length;
+  const niebla = hs.filter(x => x.niebla).length, nieblaMan = ts.filter(t => { const hr = horaDe(t * 1000); return hr >= 5 && hr <= 11 && (nub[t]?.niebla || nub[t]?.quiza); }).length;
   // Si los modelos no llegan al final del día, se dice hasta qué hora es (las precipitaciones, del ensemble, sí llegan)
   const cubiertas = (dia.length ? dia : ts).filter(t => nub[t]);
   // (va aparte, «hasta»: pegado al texto, «Niebla (hasta las 14 h)» parecía que la niebla se iba a las 14 h)
@@ -476,10 +480,10 @@ function cieloDelDia(D, nub, ens, tormenta, viento, nocheF) {   // tormenta: 0 n
   if (viento >= 2) {   // rachas de 70 km/h o más: el viento manda sobre el cielo
     return c('viento', 'Viento fuerte' + (media < 20 ? ', despejado' : media < 50 ? ', poco nuboso' : media < 80 ? ', nuboso' : ', cubierto'));
   }
-  const nb = nieblaMan >= 3 ? (posible && !ts.some(t => nub[t]?.niebla === 2) ? ', posibles nieblas por la mañana' : ', nieblas por la mañana') : '';
+  const nb = nocheF !== undefined ? (hs.filter(x => x.quiza).length >= hs.length / 2 ? ', con posible niebla' : '') : nieblaMan >= 3 ? (posible && !ts.some(t => nub[t]?.niebla === 2) ? ', posibles nieblas por la mañana' : ', nieblas por la mañana') : '';
   // O sol o niebla, según el modelo (duda): media parte del rato o más
   const dudosas = hs.filter(x => x.duda).length >= hs.length / 2;
-  if (dudosas && media < 50) return c(noche ? (media < 20 ? 'luna' : 'luna_nube') : (media < 20 ? 'sol' : 'sol_nube'), (noche ? 'Despejado' : 'Sol') + ', con posible niebla');
+  if (dudosas && media < 50) return c(noche ? 'luna_nube' : 'sol_nube', (noche ? 'Despejado' : 'Sol') + ', con posible niebla');
   // Sin nubes bajas (fuera de las horas de niebla, que ya van en «nieblas por la mañana») el sol se ve, más o menos
   // velado: con nubes medias, más tapado; con solo altas, un velo fino (decidido el 10/12/2026)
   const sinNiebla = hs.filter(x => !x.niebla);
@@ -642,7 +646,7 @@ async function main() {
       });
     }),
     // Nubosidad hora a hora (desde ahora, 4 días): [t, baja, media, alta, niebla (0, 1 posible, 2), de cuántos modelos]
-    nubes: Object.entries(nub).map(([t, x]) => [Number(t), x.baja, x.media, x.alta, x.niebla, x.n]).filter(([t]) => t >= desde).sort((a, z) => a[0] - z[0]),
+    nubes: Object.entries(nub).map(([t, x]) => [Number(t), ...x.pr_, x.niebla, x.n]).filter(([t]) => t >= desde).sort((a, z) => a[0] - z[0]),
   };
   fs.mkdirSync(SALIDA, { recursive: true });
   fs.writeFileSync(`${SALIDA}/hacinas.json`, JSON.stringify(salida));
