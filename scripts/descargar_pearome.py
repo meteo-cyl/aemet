@@ -23,7 +23,8 @@ pueblo cuesta lo mismo que el recuadro entero). Cada hora serían unas 3.900 por
 cupo el 8/12 (es por minuto); cada 6 h son unas 650 (25 miembros × 3 variables × 9 horas), a LIMITE por
 segundo: algo más de una hora.
 
-Si la pasada más reciente ya está descargada (la de --anterior), no se hace nada.
+Solo se bajan las pasadas de PASADAS_UTC (desde el 11/12/2026, las de 21 y 09 UTC). Si la más reciente ya está
+descargada (la de --anterior), no se hace nada.
 
 Lo bajado a medias (--parcial): cada GUARDAR_CADA peticiones se guarda en ese fichero lo que ya ha llegado. Si la
 descarga se corta (Météo-France sin cupo o caída, o se acaba el tiempo), la Action lo deja en la caché de GitHub y
@@ -67,8 +68,16 @@ LIMITE = 5 / 60       # (desde el 10/12, 5 por minuto: a 10 por minuto Météo-F
                       # suscripción (lo pone un servidor interno de Météo-France). El 8/12, a 2 por segundo, la mitad
                       # dio «You have exceeded your quota… after <el minuto siguiente>», y a 45 por minuto salieron
                       # de media 21 (esperando al minuto siguiente): unas 21 por minuto, y si salta, se espera (pedir)
-ESPERA_429 = 45 * 60  # segundos seguidos de «sin cupo» (429) que se aguantan antes de rendirse (la Action dura hasta 180 min)
+ESPERA_429 = 45 * 60  # segundos seguidos de «sin cupo» (429) que se aguantan antes de rendirse (la Action dura hasta 340 min)
 GUARDAR_CADA = 20     # peticiones nuevas entre cada guardado de lo bajado a medias (--parcial)
+# Qué pasadas se bajan (hora UTC). Desde el 11/12/2026, solo la de las 21 y la de las 09 UTC: Météo-France deja pasar
+# unas 2 peticiones por minuto (con «sin cupo» y «no deja conectar» todo el rato), una pasada tarda unas 5 h y cuatro al
+# día no caben (se cortaban al 40-88 % y lo bajado se tiraba). La de las 21 UTC está en el visor hacia las 8 de la
+# mañana (hora española) y la de las 09 UTC hacia las 8 de la tarde, cuando más se mira; las de 03 y 15 UTC
+# saldrían a mediodía y de madrugada. Tienen que coincidir con PEAROME_HORAS de lanzar_aemet.php (visor_cyl).
+# Para volver a las cuatro: (3, 9, 15, 21) y las horas de allí.
+PASADAS_UTC = (9, 21)
+MITAD = 0.5           # lo bajado a medias de una pasada más vieja se termina (en vez de tirarlo) si ya va por aquí
 PASO_H = 6            # cada cuántas horas (la lluvia y la nieve, acumuladas en esas horas: cobertura _PT6H)
 VARIABLES = {
     # clave: (cobertura, sufijo de la pasada, altura, convertir, primera hora)
@@ -196,35 +205,50 @@ def wcs(m, operacion, **campos):
     return BASE.format(m=m) + operacion + "?" + urllib.parse.urlencode(q)
 
 
+def tiempos_pasada(cli, ids, pasada):
+    """{variable: [segundos desde la pasada]} si la pasada tiene todas las variables y al menos HORAS_MIN horas;
+    si no, None."""
+    tiempos = {}
+    for clave, (cob, sufijo, *_resto) in VARIABLES.items():
+        cid = f"{cob}___{pasada}{sufijo}"
+        if cid not in ids:
+            hay = sorted({i.split(pasada)[1] for i in ids if i.startswith(f"{cob}___{pasada}")})
+            print(f"Pasada {pasada}: no está {cob}{sufijo}; hay {hay or 'nada'}")
+            return None
+        t = cli.pedir(wcs(0, "DescribeCoverage", coverageid=cid))
+        texto = (t or b"").decode("utf-8", "replace")
+        ejes = re.findall(r"<gmlrgrid:GeneralGridAxis>.*?</gmlrgrid:GeneralGridAxis>", texto, re.S)
+        for eje in ejes:
+            if re.search(r"gridAxesSpanned>time<", eje):
+                coef = re.search(r"coefficients>([^<]*)<", eje)
+                tiempos[clave] = [int(float(x)) for x in coef.group(1).split()] if coef else []
+        if not tiempos.get(clave):
+            return None
+    horas = min(max(s) for s in tiempos.values()) // 3600
+    print(f"Pasada {pasada}: {horas} h ({', '.join(f'{k} {len(v)}' for k, v in tiempos.items())})")
+    if horas < HORAS_MIN:
+        print("  incompleta todavía")
+        return None
+    return tiempos
+
+
 def pasada_completa(cli, ids):
-    """La pasada más reciente que ya tiene todas las variables y al menos HORAS_MIN horas.
+    """La pasada más reciente de las de PASADAS_UTC que ya tiene todas las variables y al menos HORAS_MIN horas.
     Devuelve (pasada «2026-12-08T15.00.00Z», {variable: [segundos desde la pasada]})."""
-    pasadas = sorted({m.group(1) for i in ids for m in [re.search(r"___(\d{4}-\d\d-\d\dT\d\d\.\d\d\.\d\dZ)", i)] if m},
-                     reverse=True)
+    pasadas = sorted({m.group(1) for i in ids for m in [re.search(r"___(\d{4}-\d\d-\d\dT(\d\d)\.\d\d\.\d\dZ)", i)]
+                      if m and int(m.group(2)) in PASADAS_UTC}, reverse=True)
     for pasada in pasadas[:3]:
-        tiempos = {}
-        for clave, (cob, sufijo, *_resto) in VARIABLES.items():
-            cid = f"{cob}___{pasada}{sufijo}"
-            if cid not in ids:
-                hay = sorted({i.split(pasada)[1] for i in ids if i.startswith(f"{cob}___{pasada}")})
-                print(f"Pasada {pasada}: no está {cob}{sufijo}; hay {hay or 'nada'}")
-                break
-            t = cli.pedir(wcs(0, "DescribeCoverage", coverageid=cid))
-            texto = (t or b"").decode("utf-8", "replace")
-            ejes = re.findall(r"<gmlrgrid:GeneralGridAxis>.*?</gmlrgrid:GeneralGridAxis>", texto, re.S)
-            for eje in ejes:
-                if re.search(r"gridAxesSpanned>time<", eje):
-                    coef = re.search(r"coefficients>([^<]*)<", eje)
-                    tiempos[clave] = [int(float(x)) for x in coef.group(1).split()] if coef else []
-            if not tiempos.get(clave):
-                break
-        else:
-            horas = min(max(s) for s in tiempos.values()) // 3600
-            print(f"Pasada {pasada}: {horas} h ({', '.join(f'{k} {len(v)}' for k, v in tiempos.items())})")
-            if horas >= HORAS_MIN:
-                return pasada, tiempos
-            print("  incompleta todavía: se mira la anterior")
+        tiempos = tiempos_pasada(cli, ids, pasada)
+        if tiempos:
+            return pasada, tiempos
+        print("  se mira la anterior")
     return None, None
+
+
+def n_tareas(tiempos, horas):
+    """Cuántas peticiones tiene una pasada entera."""
+    return sum(MIEMBROS for k, (_c, _s, _a, _conv, primera) in VARIABLES.items()
+               for h in range(primera, horas + 1, PASO_H) if h * 3600 in set(tiempos[k]))
 
 
 def leer_grib(datos):
@@ -272,7 +296,30 @@ def main():
     if capac is None:
         sys.exit("Météo-France no da la lista de pasadas del PE-AROME (GetCapabilities) de ningún miembro.")
     ids = set(re.findall(r"<(?:wcs:)?CoverageId>([^<]+)</", capac))
-    pasada, tiempos = pasada_completa(cli, ids)
+
+    def iso_de(p):
+        return comun.iso(datetime.strptime(p, "%Y-%m-%dT%H.%M.%SZ").replace(tzinfo=timezone.utc))
+
+    # Lo bajado a medias la vez anterior (si se cortó).
+    viejo = {}
+    if parcial and parcial.exists():
+        try:
+            viejo = json.loads(gzip.decompress(parcial.read_bytes()))
+        except (OSError, ValueError):
+            viejo = {}
+    pasada = tiempos = None
+    # Si lo bajado a medias es de una pasada más vieja que la última, pero aún más nueva que la que tiene el visor
+    # y ya iba por más de la mitad, se termina esa (y se publica) en vez de tirarlo: la siguiente vez, la nueva.
+    p_vieja = viejo.get("pasada")
+    if p_vieja and viejo.get("hecho") and (anterior is None or iso_de(p_vieja) > anterior):
+        t_vieja = tiempos_pasada(cli, ids, p_vieja)
+        if t_vieja:
+            total_vieja = n_tareas(t_vieja, min(max(s) for s in t_vieja.values()) // 3600)
+            if len(viejo["hecho"]) >= MITAD * total_vieja:
+                pasada, tiempos = p_vieja, t_vieja
+                print(f"Lo bajado a medias de la {p_vieja} va por {len(viejo['hecho'])} de {total_vieja}: se termina esa")
+    if not pasada:
+        pasada, tiempos = pasada_completa(cli, ids)
     if not pasada:
         sys.exit("No hay ninguna pasada completa del PE-AROME.")
     inicio = datetime.strptime(pasada, "%Y-%m-%dT%H.%M.%SZ").replace(tzinfo=timezone.utc)
@@ -285,16 +332,11 @@ def main():
 
     # hecho["t_3_12"] = [[fila, col, valor], …]: lo que ya ha llegado de cada petición (variable, miembro, hora)
     hecho = {}
-    if parcial and parcial.exists():
-        try:
-            viejo = json.loads(gzip.decompress(parcial.read_bytes()))
-        except (OSError, ValueError):
-            viejo = {}
-        if viejo.get("pasada") == pasada:
-            hecho = viejo.get("hecho", {})
-            print(f"Lo bajado a medias de esta misma pasada: {len(hecho)} peticiones ya hechas; se sigue desde ahí")
-        else:
-            print(f"Lo bajado a medias era de otra pasada ({viejo.get('pasada')}): se empieza de cero con la {pasada}")
+    if viejo.get("pasada") == pasada:
+        hecho = viejo.get("hecho", {})
+        print(f"Lo bajado a medias de esta misma pasada: {len(hecho)} peticiones ya hechas; se sigue desde ahí")
+    elif viejo:
+        print(f"Lo bajado a medias era de otra pasada ({viejo.get('pasada')}): se empieza de cero con la {pasada}")
 
     def guardar_parcial():
         if parcial:

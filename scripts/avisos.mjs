@@ -1,7 +1,7 @@
 /* Avisos por Telegram, cada persona con lo que elige en el panel «🔔 Avisos» del visor (sitio, qué avisos y umbrales):
  *
  *   ⛈️ Tormentas: el «tipo de peligro» del sondeo de AROME o de ARPEGE (Open-Meteo), hora a hora, con las mismas
- *      reglas que el visor (su js/sondeo.js: TSTM, 1/5 MRGL, 2/5 SLGT, 3/5 ENH, 4/5 MDT), hoy (lo que queda) y
+ *      reglas que el visor (su js/sondeo.js: TSTM, 1/5 MRGL, 2/5 SLGT, 3/5 ENH, 4/5 MDT, 5/5 HIGH), hoy (lo que queda) y
  *      mañana. Cada uno elige: AROME (y ARPEGE donde AROME no llega), solo ARPEGE, o los dos (cuenta el peor). Cada
  *      sitio y modelo se mira una vez por hora.
  *   ⚡ Rayos previstos por el HARMONIE-AROME de AEMET (rama «hrayos»; lo mismo que el meteograma del visor):
@@ -15,7 +15,8 @@
  * si llega al 80 %). Con «silencio de noche», de 23 a 8 h llegan sin sonido.
  *
  * Enlazar: el panel abre t.me/<bot>?start=<código de esa persona>; al pulsar «Iniciar», el bot recibe
- * «/start <código>» y aquí (getUpdates) se apunta su chat. «/parar» lo desenlaza.
+ * «/start <código>» y aquí (getUpdates) se apunta su chat. «/parar» lo desenlaza. Cada chat, con un solo código: el
+ * último con el que ha pulsado «Enlazar» (cada navegador tiene el suyo; con varios, los avisos llegarían repetidos).
  *
  * Ficheros (en <AVISOS_DIR>, los baja y sube scripts/avisos_hosting.py del hosting del visor; nunca a este
  * repositorio público, y el registro no escribe ni sitios ni avisos):
@@ -46,7 +47,7 @@ const ENS = { pearome: 'PE-AROME', ecmwf: 'ECMWF ENS', gfs: 'GFS ENS' };
 const ENS_ID = { ecmwf: 'ecmwf_ifs025', gfs: 'gfs_seamless' };
 const ENS_DE = { pearome: ['pearome'], ecmwf: ['ecmwf'], ambos: ['pearome', 'ecmwf'], todos: ['pearome', 'ecmwf', 'gfs'] };
 const MODELOS = { arome: ['AROME', 'meteofrance_arome_france'], arpege: ['ARPEGE', 'meteofrance_arpege_europe'] };
-const NIVELES = ['', 'TSTM (tormentas no severas)', '1/5 MRGL (riesgo marginal)', '2/5 SLGT (riesgo leve)', '3/5 ENH (riesgo aumentado)', '4/5 MDT (riesgo moderado)'];
+const NIVELES = ['', 'TSTM (tormentas no severas)', '1/5 MRGL (riesgo marginal)', '2/5 SLGT (riesgo leve)', '3/5 ENH (riesgo aumentado)', '4/5 MDT (riesgo moderado)', '5/5 HIGH (riesgo alto)'];
 
 const TZ = 'Europe/Madrid';
 const dia = ms => new Intl.DateTimeFormat('en-CA', { timeZone: TZ, year: 'numeric', month: '2-digit', day: '2-digit' }).format(ms);
@@ -298,8 +299,12 @@ async function main() {
       const inicio = texto.match(/^\/start(?:\s+([A-Za-z0-9]{16,40}))?$/);
       if (inicio && inicio[1] && config[sha(inicio[1])]) {
         const k = sha(inicio[1]), c = config[k];
+        // Este chat ya estaba enlazado desde otro navegador o móvil: vale este, el último.
+        const otro = Object.entries(estado.enlaces).some(([k2, e]) => k2 !== k && e.chat === chat);
+        for (const [k2, e] of Object.entries(estado.enlaces)) if (k2 !== k && e.chat === chat) delete estado.enlaces[k2];
         estado.enlaces[k] = { chat, desde: new Date(ahora).toISOString() };
         await mandar(chat, `✅ <b>Enlazado con el visor Meteo CyL</b>\nTe avisaré para <b>${lugaresDe(c).map(l => esc(l.nombre)).join('</b> y <b>')}</b> de:\n${resumenConfig(c)}\n` +
+          (otro ? 'Antes estabas enlazado desde otro navegador o móvil: ahora vale este (lo que elegiste allí ya no avisa).\n' : '') +
           'Lo cambias cuando quieras en el visor → «🔔 Avisos por Telegram». Para que deje de escribirte, «/parar».');
       } else if (/^\/(parar|stop)\b/.test(texto)) {
         for (const [k, e] of Object.entries(estado.enlaces)) if (e.chat === chat) delete estado.enlaces[k];
@@ -311,6 +316,14 @@ async function main() {
       mandados++;
     }
   }
+
+  // Un solo código por chat (lo enlazado antes de esta regla podía tener varios): se queda el último de los que
+  // siguen con avisos en el visor; los demás de ese chat se quitan sin decir nada.
+  const ultimo = {};
+  for (const [k, e] of Object.entries(estado.enlaces)) {
+    if (config[k] && (!ultimo[e.chat] || (e.desde || '') > (estado.enlaces[ultimo[e.chat]].desde || ''))) ultimo[e.chat] = k;
+  }
+  for (const [k, e] of Object.entries(estado.enlaces)) if (ultimo[e.chat] && ultimo[e.chat] !== k) delete estado.enlaces[k];
 
   // 2. Quien ha quitado sus avisos en el visor.
   for (const [k, e] of Object.entries(estado.enlaces)) {
