@@ -47,6 +47,7 @@ const PUBLICADO = 'https://raw.githubusercontent.com/meteo-cyl/aemet/hacinas/hac
 const HRAYOS = process.env.PREV_HRAYOS || 'https://raw.githubusercontent.com/meteo-cyl/aemet/hrayos/datos/hrayos';
 const LAT = 41.98514, LON = -3.28709, ALTITUD = 1000;   // la estación de Hacinas
 const CADA = 170 * 60e3;   // ~3 h
+const VERSION = 2;         // subirla cuando cambie el cálculo: así se rehace en el siguiente pase, sin esperar las 3 h
 const TZ = 'Europe/Madrid', H = 3600e3, DIAS = 4;
 const TODOS = [1000, 950, 925, 900, 850, 800, 750, 700, 650, 600, 550, 500, 450, 400, 350, 300, 250, 200, 150, 100];
 const SUPERFICIE = ['temperature_2m', 'dew_point_2m', 'relative_humidity_2m', 'precipitation', 'snowfall', 'wind_speed_10m',
@@ -366,7 +367,7 @@ function conEnsemble(r, e) {
  * {t (s): {baja, media, alta, tapa (bajas y medias, lo que tapa el sol), niebla, n (modelos)}}. Hasta el 12/12/2026 salía solo
  * del AROME HD; con el sol medido de abril a noviembre de 2026, el error de la mañana siguiente baja de 13,5 a 8,7 puntos.
  * niebla: 0 no, 1 posible, 2 probable. Solo si lo dice su porcentaje (nie), para que el cielo y el porcentaje no se
- * contradigan: hasta las 14 h, el de la mañana; hasta las 20 h, el de la tarde. Las horas: con el 80 % de nubes bajas o más. */
+ * contradigan: hasta las 14 h, el de la mañana; hasta las 20 h, el de la tarde; después, el de la noche. Las horas: con el 80 % de nubes bajas o más. */
 const NUBES = ['meteofrance_arome_france_hd', 'meteofrance_arpege_europe', 'icon_eu', 'ecmwf_ifs025'];
 const NIEBLA_POSIBLE = 25, NIEBLA_PROBABLE = 60;   // %: el 25 ya se escribe «30 %»
 async function nubes(nie) {
@@ -377,7 +378,7 @@ async function nubes(nie) {
   d.hourly.time.forEach((t, i) => {
     const xs = NUBES.filter((m, k) => k > 0 || !esTercero(t)).map(m => vars.map(v => d.hourly[`${v}_${m}`]?.[i])).filter(x => x.every(v => v != null));
     if (xs.length < 2) return;
-    const med = f => xs.reduce((s, x) => s + f(x), 0) / xs.length, baja = med(x => x[0]), hr = horaDe(t * 1000), p = (hr < 14 ? pn[dia(t * 1000)]?.p : hr < 20 ? pn[dia(t * 1000)]?.tarde : 0) ?? 0;
+    const med = f => xs.reduce((s, x) => s + f(x), 0) / xs.length, baja = med(x => x[0]), hr = horaDe(t * 1000), p = (hr < 14 ? pn[dia(t * 1000)]?.p : hr < 20 ? pn[dia(t * 1000)]?.tarde : pn[dia(t * 1000)]?.noche) ?? 0;
     const hay = p >= NIEBLA_POSIBLE && baja >= 80;
     out[t] = { baja: Math.round(baja), media: Math.round(med(x => x[1])), alta: Math.round(med(x => x[2])),
       tapa: med(x => 100 - (100 - x[0]) * (100 - x[1]) / 100), niebla: hay ? (p >= NIEBLA_PROBABLE ? 2 : 1) : 0, n: xs.length };
@@ -386,16 +387,17 @@ async function nubes(nie) {
   return out;
 }
 
-/* Probabilidad de niebla de hoy, de mañana y de pasado mañana, en %, por la mañana (5 a 8 UTC) y por la tarde (12 a 17 UTC),
+/* Probabilidad de niebla de hoy, de mañana y de pasado mañana, en %, por la mañana (5 a 8 UTC), la tarde (12 a 17) y la noche (18 a 22),
  * comparando seis salidas: AROME HD, HARMONIE y europeo, la última y la anterior (idea suya, 12/12/2026). Manda la
  * nubosidad baja prevista sobre Hacinas; con viento o con menos de 1015 hPa son nubes bajas, no niebla. Los límites y lo que
  * vale que coincidan, en config/niebla_hacinas.json, comprobados con la webcam (niebla es que no se vea la peña de Carazo).
- * De noche no se sabe: la cámara no la ve. La web lo redondea de diez en diez. */
+ * Cada salida cuenta hora a hora (no la media del rato): así se ve si la niebla levanta o vuelve. La de la noche no está
+ * comprobada: la cámara no la ve. La web lo redondea de diez en diez. */
 const NIEBLA_MODELOS = { 'AROME HD': 'meteofrance_arome_france_hd', HARMONIE: 'knmi_harmonie_arome_europe', europeo: 'ecmwf_ifs025' };
 async function salidasNiebla(ahora) {
   const porModelo = await Promise.all(Object.entries(NIEBLA_MODELOS).map(async ([nombre, id]) => {
-    const out = [];
-    for (let t = Math.floor(ahora / (6 * H)) * 6 * H, k = 0; k < 6 && out.length < 2; t -= 6 * H, k++) {   // las dos últimas que ya han salido
+    const out = [], cada = nombre === 'europeo' ? 6 * H : 3 * H;   // AROME y HARMONIE salen cada 3 h
+    for (let t = Math.floor(ahora / cada) * cada, k = 0; k < 8 && out.length < 2; t -= cada, k++) {   // las dos últimas que ya han salido
       const run = new Date(t).toISOString().slice(0, 16);
       const q = new URLSearchParams({ latitude: LAT, longitude: LON, models: id, run, hourly: 'cloud_cover_low,wind_speed_10m,pressure_msl', timeformat: 'unixtime', forecast_days: 4 });
       const r = await fetch(`https://single-runs-api.open-meteo.com/v1/forecast?${q}`, { signal: AbortSignal.timeout(30000) }).catch(() => null);
@@ -412,18 +414,18 @@ async function niebla(ahora) {
   return [0, 1, 2].map(i => {
     const fecha = dia(Date.parse(`${dia(ahora)}T12:00Z`) + i * 24 * H), m0 = Date.parse(`${fecha}T00:00Z`) / 1000;
     const calc = (horasUTC, cuando) => {
-      const de = (h, v) => { const x = horasUTC.map(k => h[v]?.[h.time.indexOf(m0 + k * 3600)]); return x.every(y => y != null) ? med(x) : null; };
-      const xs = S.map(s => ({ nombre: s.nombre, nb: de(s.h, 'cloud_cover_low'), v: de(s.h, 'wind_speed_10m'), pr: de(s.h, 'pressure_msl') })).filter(x => x.nb !== null && x.v !== null);
+      const de = (h, v) => { const x = horasUTC.map(k => h[v]?.[h.time.indexOf(m0 + k * 3600)]); return x.every(y => y != null) ? x : null; };
+      const xs = S.map(s => ({ nombre: s.nombre, nb: de(s.h, 'cloud_cover_low'), v: de(s.h, 'wind_speed_10m'), pr: de(s.h, 'pressure_msl') })).filter(x => x.nb && x.v);
       if (xs.length < 3) return null;
-      const prs = xs.map(x => x.pr).filter(x => x !== null);   // la presión solo la da el europeo: vale para todas
+      const prs = xs.filter(x => x.pr).map(x => med(x.pr));   // la presión solo la da el europeo: vale para todas
       const pr = prs.length ? med(prs) : null, fp = pr === null ? 1 : rampa(pr, ...K.presion);
-      xs.forEach(x => { x.voto = rampa(x.nb, ...K.nubes) * (1 - rampa(x.v, ...K.viento)) * fp; });
-      const p = Math.max(K.techo * med(xs.map(x => x.voto)), xs.some(x => x.nb >= K.nubes[1]) ? K.pocas : 0);
-      console.log(`Niebla del ${fecha}, ${cuando}: ${p.toFixed(1)} % · ${pr === null ? 'sin presión' : Math.round(pr) + ' hPa'} · ${xs.map(x => `${x.nombre}: nubes ${Math.round(x.nb)} %, viento ${Math.round(x.v)}`).join('; ')}`);
+      xs.forEach(x => { x.voto = med(x.nb.map((b, i) => rampa(b, ...K.nubes) * (1 - rampa(x.v[i], ...K.viento)))) * fp; });
+      const p = Math.max(K.techo * med(xs.map(x => x.voto)), xs.some(x => med(x.nb) >= K.nubes[1]) ? K.pocas : 0);
+      console.log(`Niebla del ${fecha}, ${cuando}: ${p.toFixed(1)} % · ${pr === null ? 'sin presión' : Math.round(pr) + ' hPa'} · ${xs.map(x => `${x.nombre}: nubes ${Math.round(med(x.nb))} %, viento ${Math.round(med(x.v))}`).join('; ')}`);
       return r1(p);
     };
-    const m = calc([5, 6, 7, 8], 'mañana'), t = calc([12, 13, 14, 15, 16, 17], 'tarde');
-    return m !== null || t !== null ? { fecha, p: m, tarde: t } : null;
+    const m = calc([5, 6, 7, 8], 'mañana'), t = calc([12, 13, 14, 15, 16, 17], 'tarde'), n = calc([18, 19, 20, 21, 22], 'noche');
+    return m !== null || t !== null || n !== null ? { fecha, p: m, tarde: t, noche: n } : null;
   }).filter(Boolean);
 }
 
@@ -534,7 +536,7 @@ function resumen(hs) {
 /* ¿Toca rehacerla? Si la publicada tiene menos de ~3 h, no (así no se baja sondeo.js ni se gasta cupo cada 10 min). */
 async function toca() {
   const antes = await bajar(PUBLICADO).catch(() => null);
-  if (antes && Date.now() - Date.parse(antes.generado) < CADA) { console.log(`Previsión de Hacinas: la publicada es de ${antes.generado}; todavía no toca`); return false; }
+  if (antes && antes.version === VERSION && Date.now() - Date.parse(antes.generado) < CADA) { console.log(`Previsión de Hacinas: la publicada es de ${antes.generado}; todavía no toca`); return false; }
   return true;
 }
 
@@ -564,7 +566,8 @@ async function main() {
     rayos_hasta: ry.hasta ? new Date(ry.hasta * 1000).toISOString() : null,
     fuentes: 'AROME, AROME HD y ARPEGE de Météo-France, ICON del DWD y ECMWF (IFS y ensemble) por Open-Meteo (CC BY 4.0); rayos previstos del HARMONIE-AROME, © AEMET',
     correccion: { desde: CORR.desde, hasta: CORR.hasta },
-    niebla: nie || [],   // hoy, mañana y pasado mañana: [{fecha, p (por la mañana, %), tarde (%)}]
+    version: VERSION,
+    niebla: nie || [],   // hoy, mañana y pasado mañana: [{fecha, p (por la mañana, %), tarde, noche}]
     dias: [...dias.values()].slice(0, DIAS).map(D => {
       const hs = D.franjas.flat();
       const crudos = hs.map(h => h.tcrudo).filter(v => v !== undefined), c = tc.clase[D.fecha] || {};
