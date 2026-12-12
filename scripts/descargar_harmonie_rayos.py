@@ -26,6 +26,9 @@ Sale (los dos los sube scripts/subir_aemet.py datos/hrayos, cifrados, a la carpe
                              en tramos seguidos de puntos con el mismo valor: [inicio, largo, tramo, inicio, …],
                              con los puntos numerados fila a fila desde el suroeste (fila 0 = la más al sur).
 
+Del mismo paquete sale además la nubosidad (campo 71, en %) en la estación de Hacinas, hora a hora, para su previsión
+(scripts/prevision_hacinas.mjs): va en indice.json, «nubes_hacinas», con la pasada de antes en «antes».
+
 Si la pasada ya está descargada (la de --anterior), no se hace nada: antes de bajar los 22 MB se mira el nombre
 del fichero que da AEMET (cambia con cada pasada).
 
@@ -49,6 +52,8 @@ import comun
 URL = "https://www.aemet.es/es/api-eltiempo/modelos/download/harmonie/PB"
 SALIDA = comun.DATOS / "hrayos"
 CAMPO = re.compile(r"down_(\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d)[^_]*_207(_3HH)?\.tif$")
+NUBES = re.compile(r"down_(\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d)[^_]*_71\.tif$")
+HACINAS = (41.98514, -3.28709)
 HORAS_MIN = 36       # con menos horas, la pasada se da por incompleta
 DISTANCIA_MAX = 90   # un color más lejos que esto de todos los de la escala no es de la escala (se ignora)
 # Etiquetas de los GeoTIFF
@@ -113,12 +118,24 @@ def tramos_seguidos(rejilla):
     return salida
 
 
+def nubosidad(im, punto):
+    """Nubosidad (%) en un punto: la media de los 3 × 3 píxeles de alrededor, cada uno a la mitad de su tramo de la
+    escala (0 si es transparente, menos del 10 %; 100 en el último, del 90 % o más)."""
+    tramos, colores = escala(im.tag_v2.get(GDAL_METADATA, ""))
+    dx, dy = im.tag_v2[ESCALA_PIXEL][:2]
+    oeste, norte = im.tag_v2[PUNTO_ATADO][3:5]
+    x, y = int((punto[1] - oeste) / dx), int((norte - punto[0]) / dy)
+    valor = [0] + [100 if hi is None else (lo + hi) / 2 for lo, hi in tramos]
+    t, _ = clasificar(np.asarray(im)[y - 1:y + 2, x - 1:x + 2], colores)
+    return round(float(np.mean([valor[k] for k in t.ravel()])))
+
+
 def main():
     anterior = {}
     if "--anterior" in sys.argv:
         anterior = comun.leer_json(sys.argv[sys.argv.index("--anterior") + 1], {})
     nombre = nombre_remoto()
-    if nombre and nombre == anterior.get("fichero"):
+    if nombre and nombre == anterior.get("fichero") and "nubes_hacinas" in anterior:
         print(f"La pasada de {anterior.get('pasada')} ({nombre}) ya estaba descargada: nada que hacer.")
         return
     datos = comun.descargar(URL, intentos=3, tiempo=180)
@@ -127,8 +144,18 @@ def main():
     marcos = {"h1": {}, "h3": {}}
     tramos = colores = rejilla = None
     ignorados = 0
+    nubes = {}
     with tarfile.open(fileobj=io.BytesIO(datos), mode="r:gz") as tar:
         for miembro in tar:
+            if (n := NUBES.search(miembro.name)) and miembro.isfile():
+                try:   # si falla, que no se queden sin actualizar los rayos
+                    im = Image.open(io.BytesIO(tar.extractfile(miembro).read()))
+                    im.load()
+                    fecha = datetime.strptime(n.group(1), "%Y-%m-%dT%H:%M:%S").replace(tzinfo=timezone.utc)
+                    nubes[int(fecha.timestamp())] = nubosidad(im, HACINAS)
+                except Exception as e:   # noqa: BLE001
+                    print(f"{miembro.name}: no se ha podido leer la nubosidad: {e}")
+                continue
             m = CAMPO.search(miembro.name)
             if not m or not miembro.isfile():
                 continue
@@ -168,7 +195,13 @@ def main():
         "horas": len(horas), "h3": len(salida["h3"]["t"]), "con_rayos": con, "tramo_max": maximo,
         "unidad": "rayos/km²", "tramos": tramos, "colores": ["#%02x%02x%02x" % c for c in colores],
         "rejilla": rejilla,
+        "nubes_hacinas": {"t": sorted(nubes), "v": [nubes[t] for t in sorted(nubes)]},
     }
+    # La pasada de antes (si de verdad es otra), para comparar las dos
+    otra = anterior if anterior.get("pasada") != indice["pasada"] else (anterior.get("nubes_hacinas") or {}).get("antes")
+    previa = otra.get("nubes_hacinas", otra) if otra else None
+    if previa and previa.get("t"):
+        indice["nubes_hacinas"]["antes"] = {"t": previa["t"], "v": previa["v"]}
     comun.escribir_json(SALIDA / "indice.json", indice)
     print(f"HARMONIE-AROME {comun.iso(pasada)}: {len(horas)} h y {len(salida['h3']['t'])} periodos de 3 h; con rayos "
           f"{con['h1']} h y {con['h3']} periodos (tramo máximo {maximo}); "
