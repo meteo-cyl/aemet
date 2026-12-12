@@ -47,7 +47,7 @@ const PUBLICADO = 'https://raw.githubusercontent.com/meteo-cyl/aemet/hacinas/hac
 const HRAYOS = process.env.PREV_HRAYOS || 'https://raw.githubusercontent.com/meteo-cyl/aemet/hrayos/datos/hrayos';
 const LAT = 41.98514, LON = -3.28709, ALTITUD = 1000;   // la estación de Hacinas
 const CADA = 170 * 60e3;   // ~3 h
-const VERSION = 5;         // subirla cuando cambie el cálculo: así se rehace en el siguiente pase, sin esperar las 3 h
+const VERSION = 6;         // subirla cuando cambie el cálculo: así se rehace en el siguiente pase, sin esperar las 3 h
 const TZ = 'Europe/Madrid', H = 3600e3, DIAS = 4;
 const TODOS = [1000, 950, 925, 900, 850, 800, 750, 700, 650, 600, 550, 500, 450, 400, 350, 300, 250, 200, 150, 100];
 const SUPERFICIE = ['temperature_2m', 'dew_point_2m', 'relative_humidity_2m', 'precipitation', 'snowfall', 'wind_speed_10m',
@@ -438,7 +438,12 @@ async function niebla(ahora) {
       const prs = xs.filter(x => x.pr).map(x => med(x.pr));   // la presión solo la da el europeo: vale para todas
       const pr = prs.length ? med(prs) : null, fp = pr === null ? 1 : rampa(pr, ...K.presion);
       xs.forEach(x => { x.voto = med(x.nb.map((b, i) => rampa(b, ...K.nubes) * (1 - rampa(x.v[i], ...K.viento)))) * fp; });
-      const p = Math.max(K.techo * med(xs.map(x => x.voto)), xs.some(x => med(x.nb) >= K.nubes[1]) ? K.pocas : 0);
+      // Cada modelo, la media de sus salidas; el europeo pesa como mucho K.europeo y el resto, a partes iguales los demás
+      const de1 = Object.keys(NIEBLA_MODELOS).map(m => [m, xs.filter(x => x.nombre.startsWith(m)).map(x => x.voto)]).filter(x => x[1].length).map(([m, v]) => [m, med(v)]);
+      const eu = de1.find(x => x[0] === 'europeo'), otros = de1.filter(x => x[0] !== 'europeo').map(x => x[1]);
+      if (!otros.length) return null;
+      const voto = eu ? K.europeo * eu[1] + (1 - K.europeo) * med(otros) : med(otros);
+      const p = Math.max(K.techo * voto, xs.some(x => med(x.nb) >= K.nubes[1]) ? K.pocas : 0);
       console.log(`Niebla del ${fecha}, ${cuando}: ${p.toFixed(1)} % · ${pr === null ? 'sin presión' : Math.round(pr) + ' hPa'} · ${xs.map(x => `${x.nombre}: nubes ${Math.round(med(x.nb))} %, viento ${Math.round(med(x.v))}`).join('; ')}`);
       return r1(p);
     };
