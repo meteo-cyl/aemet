@@ -1,0 +1,17 @@
+{
+ "nota": "Probabilidad de niebla en Hacinas comparando 6 salidas: AROME HD, HARMONIE y europeo, la última y la anterior (idea suya, 12/12/2026). Cada salida da de 0 a 1: nubosidad baja (0 hasta «nubes[0]» %, 1 desde «nubes[1]»), por viento (1 hasta «viento[0]» km/h, 0 desde «viento[1]»), por presión al nivel del mar (0 hasta «presion[0]» hPa, 1 desde «presion[1]»). Porcentaje = «techo» x la media: con las seis de acuerdo hubo niebla en algo menos de la mitad de los días (abril a noviembre de 2026, 158 días, 6 nieblas). «pocas»: si alguna da nubes bajas de sobra pero con viento o baja presión.",
+ "nubes": [
+  50,
+  80
+ ],
+ "viento": [
+  5,
+  10
+ ],
+ "presion": [
+  1010,
+  1015
+ ],
+ "techo": 50,
+ "pocas": 3
+}
