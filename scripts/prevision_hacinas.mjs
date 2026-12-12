@@ -47,7 +47,8 @@ const PUBLICADO = 'https://raw.githubusercontent.com/meteo-cyl/aemet/hacinas/hac
 const HRAYOS = process.env.PREV_HRAYOS || 'https://raw.githubusercontent.com/meteo-cyl/aemet/hrayos/datos/hrayos';
 const LAT = 41.98514, LON = -3.28709, ALTITUD = 1000;   // la estación de Hacinas
 const CADA = 170 * 60e3;   // ~3 h
-const VERSION = 9;         // subirla cuando cambie el cálculo: así se rehace en el siguiente pase, sin esperar las 3 h
+const AGUANTA = 9 * 3600e3;   // si falta la temperatura de un modelo, se deja la publicada mientras no pase de 9 h
+const VERSION = 10;        // subirla cuando cambie el cálculo: así se rehace en el siguiente pase, sin esperar las 3 h
 const TZ = 'Europe/Madrid', H = 3600e3, DIAS = 4;
 const TODOS = [1000, 950, 925, 900, 850, 800, 750, 700, 650, 600, 550, 500, 450, 400, 350, 300, 250, 200, 150, 100];
 const SUPERFICIE = ['temperature_2m', 'dew_point_2m', 'relative_humidity_2m', 'precipitation', 'snowfall', 'wind_speed_10m',
@@ -64,10 +65,18 @@ const TERCERO = dia(Date.now() + 2 * 24 * 3600e3);
 const esTercero = t => dia(t * 1000) >= TERCERO;
 const r1 = x => Math.round(x * 10) / 10;
 
+/* Hasta 3 intentos: el 13/12/2026 a las 0:20 falló un momento la descarga de la temperatura y salió sin corregir. */
 async function bajar(url, binario = false) {
-  const r = await fetch(url, { headers: { 'User-Agent': 'visor-meteo-cyl (proyecto personal sin animo de lucro)' } });
-  if (!r.ok) throw new Error(`HTTP ${r.status} (${url.split('?')[0]})`);
-  return binario ? Buffer.from(await r.arrayBuffer()) : r.json();
+  for (let k = 1; ; k++) {
+    try {
+      const r = await fetch(url, { headers: { 'User-Agent': 'visor-meteo-cyl (proyecto personal sin animo de lucro)' }, signal: AbortSignal.timeout(20000) });
+      if (!r.ok) throw new Error(`HTTP ${r.status} (${url.split('?')[0]})`);
+      return binario ? Buffer.from(await r.arrayBuffer()) : await r.json();
+    } catch (e) {
+      if (k === 3) throw e;
+      await new Promise(f => setTimeout(f, k * 4000));
+    }
+  }
 }
 
 /* Hora a hora con un modelo: {t (s): {...}}, o {} si falla. */
@@ -591,7 +600,7 @@ function resumen(hs) {
 /* ¿Toca rehacerla? Si la publicada tiene menos de ~3 h, no (así no se baja sondeo.js ni se gasta cupo cada 10 min). */
 async function toca() {
   const antes = await bajar(PUBLICADO).catch(() => null);
-  if (antes && antes.version === VERSION && Date.now() - Date.parse(antes.generado) < CADA) { console.log(`Previsión de Hacinas: la publicada es de ${antes.generado}; todavía no toca`); return false; }
+  if (antes && antes.version === VERSION && !antes.incompleta && Date.now() - Date.parse(antes.generado) < CADA) { console.log(`Previsión de Hacinas: la publicada es de ${antes.generado}; todavía no toca`); return false; }
   return true;
 }
 
@@ -603,6 +612,13 @@ async function main() {
   const [ar, ap] = [await horas(S, MODELOS[0]), await horas(S, MODELOS[1])], ry = await rayos();
   const nie = await niebla(ahora).catch(e => { console.log(`Niebla: ${e.message}`); return null; });
   const tc = await temperaturas(), ens = await ensemble(S), nub = await nubes(nie);
+  // Sin el AROME HD o el europeo la temperatura saldría sin corregir: mejor dejar la publicada, si está bien y no es
+  // vieja, y probar otra vez en el pase siguiente (10 min). Si no hay otra, se publica marcada y también se repite.
+  const hay = Object.values(tc.h).map(x => x.modelo), incompleta = !hay.includes('arome_hd') || !hay.includes('ecmwf');
+  if (incompleta) {
+    const antes = await bajar(PUBLICADO).catch(() => null);
+    if (antes && !antes.incompleta && antes.dias?.[0]?.temp?.fuente && ahora - Date.parse(antes.generado) < AGUANTA) throw new Error('falta la temperatura de algún modelo: se deja la publicada');
+  }
   const desde = Math.floor(ahora / H) * 3600;
   const todas = [...new Set([...Object.keys(ar), ...Object.keys(ap)].map(Number))].filter(t => t >= desde).sort((a, z) => a - z);
   if (todas.length < 24) throw new Error('ni AROME ni ARPEGE: no se publica');
@@ -622,6 +638,7 @@ async function main() {
     fuentes: 'AROME, AROME HD y ARPEGE de Météo-France, ICON del DWD y ECMWF (IFS y ensemble) por Open-Meteo (CC BY 4.0); rayos previstos del HARMONIE-AROME, © AEMET',
     correccion: { desde: CORR.desde, hasta: CORR.hasta },
     version: VERSION,
+    ...(incompleta ? { incompleta: true } : {}),   // se rehace en el pase siguiente
     niebla: nie || [],   // hoy, mañana y pasado mañana: [{fecha, p (por la mañana, %), tarde, noche}]
     dias: [...dias.values()].slice(0, DIAS).map(D => {
       const hs = D.franjas.flat();
