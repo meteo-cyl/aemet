@@ -43,7 +43,7 @@ import vm from 'node:vm';
 import zlib from 'node:zlib';
 
 const [, , SONDEO, SALIDA] = process.argv;
-const PUBLICADO = 'https://raw.githubusercontent.com/meteo-cyl/aemet/hacinas/hacinas.json';
+const PUBLICADO = process.env.PREV_PUBLICADO || 'https://raw.githubusercontent.com/meteo-cyl/aemet/hacinas/hacinas.json';
 const HRAYOS = process.env.PREV_HRAYOS || 'https://raw.githubusercontent.com/meteo-cyl/aemet/hrayos/datos/hrayos';
 const LAT = 41.98514, LON = -3.28709, ALTITUD = 1000;   // la estación de Hacinas
 const CADA = 170 * 60e3;   // ~3 h
@@ -143,8 +143,11 @@ async function temperaturas() {
   const hd = await pedir('AROME HD', `https://api.open-meteo.com/v1/forecast?${new URLSearchParams({ ...base, models: 'meteofrance_arome_france_hd',
     // Desde las 0 h de hoy (no desde ahora), para que la mínima y la máxima de hoy sean las del día entero
     hourly: 'temperature_2m,wind_speed_10m,wind_gusts_10m,wind_direction_10m', forecast_hours: 60, past_hours: horaDe(Date.now()) + 1 })}`, 'PREV_HD');
-  const ifs = await pedir('ECMWF IFS', `https://api.open-meteo.com/v1/forecast?${new URLSearchParams({ ...base, models: 'ecmwf_ifs025',
-    hourly: 'temperature_2m,cloud_cover,wind_speed_10m,wind_direction_10m', forecast_days: 4, past_days: 1 })}`, 'PREV_IFS');
+  // Repuestos (lo pidió él, 13/12/2026): si falla el AROME HD, hoy y mañana van con el europeo, con su corrección; y si
+  // falla el europeo de 25 km, se coge el de 9 km
+  const europeo = (id, prueba) => pedir(id, `https://api.open-meteo.com/v1/forecast?${new URLSearchParams({ ...base, models: id,
+    hourly: 'temperature_2m,cloud_cover,wind_speed_10m,wind_direction_10m', forecast_days: 4, past_days: 1 })}`, prueba);
+  const ifs = await europeo('ecmwf_ifs025', 'PREV_IFS') || await europeo('ecmwf_ifs', 'PREV_IFS9');
   const crudo = {}, tipo = {}, ifsT = {};
   const viento = {};   // viento medio (no racha) a 10 m: AROME HD hoy y mañana; el tercer día, ECMWF IFS. {t: {v, dir}}
   if (ifs) ifs.hourly.time.forEach((t, i) => {
@@ -600,7 +603,8 @@ function resumen(hs) {
 /* ¿Toca rehacerla? Si la publicada tiene menos de ~3 h, no (así no se baja sondeo.js ni se gasta cupo cada 10 min). */
 async function toca() {
   const antes = await bajar(PUBLICADO).catch(() => null);
-  if (antes && antes.version === VERSION && !antes.incompleta && Date.now() - Date.parse(antes.generado) < CADA) { console.log(`Previsión de Hacinas: la publicada es de ${antes.generado}; todavía no toca`); return false; }
+  // Recién pasada la medianoche, siempre: la temperatura del día que empieza se calcula entonces y ya no cambia
+  if (antes && antes.version === VERSION && !antes.incompleta && dia(Date.parse(antes.generado)) === dia(Date.now()) && Date.now() - Date.parse(antes.generado) < CADA) { console.log(`Previsión de Hacinas: la publicada es de ${antes.generado}; todavía no toca`); return false; }
   return true;
 }
 
@@ -612,13 +616,21 @@ async function main() {
   const [ar, ap] = [await horas(S, MODELOS[0]), await horas(S, MODELOS[1])], ry = await rayos();
   const nie = await niebla(ahora).catch(e => { console.log(`Niebla: ${e.message}`); return null; });
   const tc = await temperaturas(), ens = await ensemble(S), nub = await nubes(nie);
-  // Sin el AROME HD o el europeo la temperatura saldría sin corregir: mejor dejar la publicada, si está bien y no es
-  // vieja, y probar otra vez en el pase siguiente (10 min). Si no hay otra, se publica marcada y también se repite.
-  const hay = Object.values(tc.h).map(x => x.modelo), incompleta = !hay.includes('arome_hd') || !hay.includes('ecmwf');
+  // Sin ningún europeo la temperatura saldría sin corregir (sus nubes y su viento deciden la corrección): mejor dejar la
+  // publicada, si está bien y no es vieja, y probar otra vez en el pase siguiente (10 min). Si no hay otra, se publica
+  // marcada y también se repite. Si solo falta el AROME HD, vale el europeo.
+  const incompleta = !Object.values(tc.h).some(x => x.modelo === 'ecmwf' || x.c);
+  const antes = await bajar(PUBLICADO).catch(() => null);
   if (incompleta) {
-    const antes = await bajar(PUBLICADO).catch(() => null);
-    if (antes && !antes.incompleta && antes.dias?.[0]?.temp?.fuente && ahora - Date.parse(antes.generado) < AGUANTA) throw new Error('falta la temperatura de algún modelo: se deja la publicada');
+    if (antes && !antes.incompleta && antes.dias?.[0]?.temp?.fuente && ahora - Date.parse(antes.generado) < AGUANTA) throw new Error('no hay temperatura corregida: se deja la publicada');
   }
+  // La temperatura de hoy (mínima, máxima y hora a hora) es la de la primera pasada del día y ya no se toca: que el día en
+  // curso cambie en cada pasada no es serio (lo pidió él, 13/12/2026). No se fija la víspera porque la mínima falla más
+  // (1,9 °C de media frente a 1,3; fijar.py). Lo demás (cielo, niebla, lluvia, tormenta, viento) sí se actualiza.
+  const hoy = dia(ahora), deHoy = antes && !antes.incompleta && dia(Date.parse(antes.generado)) === hoy ? antes.dias?.find(x => x.fecha === hoy) : null;
+  const fija = deHoy?.temp?.fuente ? deHoy : null;
+  if (fija) for (const [t, v] of antes.horas) if (dia(t * 1000) === hoy && tc.h[t]) tc.h[t].t = v;
+  console.log(`Temperatura de hoy: ${fija ? `la de la primera pasada del día (${fija.tmin} / ${fija.tmax})` : 'se calcula ahora y queda fija'}`);
   const desde = Math.floor(ahora / H) * 3600;
   const todas = [...new Set([...Object.keys(ar), ...Object.keys(ap)].map(Number))].filter(t => t >= desde).sort((a, z) => a - z);
   if (todas.length < 24) throw new Error('ni AROME ni ARPEGE: no se publica');
@@ -650,11 +662,12 @@ async function main() {
       // Hoy, la mínima y la máxima son las previstas para el día entero (desde las 0 h), no las de lo que queda:
       // a media mañana no puede pasar a ser mínima la temperatura de ahora
       const entero = D.fecha === dia(ahora) ? Object.entries(tc.h).filter(([t]) => dia(t * 1000) === D.fecha).map(([, x]) => x) : [];
-      if (entero.length > hs.length) {
+      if (entero.length >= hs.length && entero.length) {
         r.tmin = r1(Math.min(...entero.map(x => x.t))); r.tmax = r1(Math.max(...entero.map(x => x.t))); r.helada = nivHelada(r.tmin);
         temp.tmin_modelo = r1(Math.min(...entero.map(x => x.crudo))); temp.tmax_modelo = r1(Math.max(...entero.map(x => x.crudo)));
         temp.entero = true;
       }
+      if (fija && D.fecha === hoy) { r.tmin = fija.tmin; r.tmax = fija.tmax; r.helada = nivHelada(r.tmin); Object.assign(temp, fija.temp); }
       const tor = x => (x.sondeo >= 1 ? 1 : 0) + (x.rayos > 0 ? 1 : 0);
       // Hora (de España) en que empieza a llover o nevar, si empieza ya avanzado el periodo (2 h o más después de su
       // comienzo): «desde las 20 h, aprox.», para que no se lea «lluvia» en todo el día
