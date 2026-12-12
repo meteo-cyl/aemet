@@ -1,5 +1,5 @@
 {
- "nota": "Probabilidad de niebla en Hacinas comparando 6 salidas: AROME HD, HARMONIE y europeo, la última y la anterior (idea suya, 12/12/2026). Cada salida da de 0 a 1: nubosidad baja (0 hasta «nubes[0]» %, 1 desde «nubes[1]»), por viento (1 hasta «viento[0]» km/h, 0 desde «viento[1]»), por presión al nivel del mar (0 hasta «presion[0]» hPa, 1 desde «presion[1]»). Porcentaje = «techo» x la media, en la que el europeo pesa como mucho «europeo» (no ve bien la niebla: lo decidió él el 12/12/2026) y el resto va a partes iguales a AROME HD y HARMONIE: con las seis de acuerdo hubo niebla en algo menos de la mitad de los días (abril a noviembre de 2026, 158 días, 6 nieblas). «pocas»: si alguna da nubes bajas de sobra pero con viento o baja presión.",
+ "nota": "Probabilidad de niebla en Hacinas comparando 6 salidas: AROME HD, HARMONIE y europeo, la última y la anterior (idea suya, 12/12/2026). Cada salida da de 0 a 1: nubosidad baja (0 hasta «nubes[0]» %, 1 desde «nubes[1]»), por viento (1 hasta «viento[0]» km/h, 0 desde «viento[1]»), por presión al nivel del mar (0 hasta «presion[0]» hPa, 1 desde «presion[1]»). Porcentaje = «techo» x la media, en la que el europeo pesa como mucho «europeo» (no ve bien la niebla: lo decidió él el 12/12/2026) y el resto va a partes iguales a AROME HD y HARMONIE: con las seis de acuerdo hubo niebla en algo menos de la mitad de los días (abril a noviembre de 2026, 158 días, 6 nieblas). «techo_vis»: el techo si HARMONIE da además menos de «vis» metros de visibilidad a ras de suelo todo el rato en sus dos salidas (de 157 días de abril a noviembre de 2026 solo pasó dos, y uno fue la niebla del 27/11); a medias, en proporción. «pocas»: si alguna da nubes bajas de sobra pero con viento o baja presión.",
  "nubes": [
   50,
   80
@@ -14,5 +14,7 @@
  ],
  "europeo": 0.2,
  "techo": 50,
+ "techo_vis": 70,
+ "vis": 1000,
  "pocas": 3
 }
