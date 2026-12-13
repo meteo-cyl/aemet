@@ -51,7 +51,7 @@ const MAXIMO = 8 * 3600e3;    // sin noticias del europeo (o si no se puede mira
 const ESPERA = 2.5 * 3600e3;  // lo que se espera al HARMONIE desde que sale el europeo (llega ~1 h después; si falla, se repite a las 2 h)
 const META_EUROPEO = process.env.PREV_META || 'https://api.open-meteo.com/data/ecmwf_ifs025/static/meta.json';
 const AGUANTA = 9 * 3600e3;   // si falta la temperatura de un modelo, se deja la publicada mientras no pase de 9 h
-const VERSION = 19;        // subirla cuando cambie el cálculo: así se rehace en el siguiente pase, sin esperar a un europeo nuevo
+const VERSION = 20;        // subirla cuando cambie el cálculo: así se rehace en el siguiente pase, sin esperar a un europeo nuevo
 const VERSION_TEMP = 13;   // la primera VERSION con el cálculo de temperatura de ahora: ponerla igual a VERSION solo si cambia ese cálculo
 const TZ = 'Europe/Madrid', H = 3600e3, DIAS = 4;
 const TODOS = [1000, 950, 925, 900, 850, 800, 750, 700, 650, 600, 550, 500, 450, 400, 350, 300, 250, 200, 150, 100];
@@ -571,7 +571,10 @@ function cieloDelDia(D, nub, ens, tormenta, viento, nocheF) {   // tormenta: 0 n
   if (pocas) return null;
   if (e.p_lluvia >= 30) return c(noche ? 'nube' : 'chubasco', 'Posible lluvia');
   // El día entero, solo si es casi todo niebla: con la mañana de niebla y la tarde de sol, va en «nieblas por la mañana»
-  if (niebla >= hs.length * (nocheF === undefined && dia.length ? 0.7 : 0.5)) return c('niebla', posible ? 'Posible niebla' : 'Niebla');   // solo las barras, haya o no nubes por encima
+  if (niebla >= hs.length * (nocheF === undefined && dia.length ? 0.7 : 0.5)) {   // haya o no nubes por encima
+    // «Posible» (50 o 60 %): el sol (o la luna) entre la niebla; las barras solas, desde el 70 % (lo pidió él, 13/12/2026)
+    return posible ? c(noche ? 'luna_niebla' : 'sol_niebla', 'Posible niebla') : c('niebla', 'Niebla');
+  }
   if (viento >= 2) {   // rachas de 70 km/h o más: el viento manda sobre el cielo
     return c('viento', 'Viento fuerte' + (media < 20 ? ', despejado' : media < 50 ? ', poco nuboso' : media < 80 ? ', nuboso' : ', cubierto'));
   }
