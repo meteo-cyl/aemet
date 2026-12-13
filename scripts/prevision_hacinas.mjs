@@ -51,7 +51,7 @@ const MAXIMO = 8 * 3600e3;    // sin noticias del europeo (o si no se puede mira
 const ESPERA = 2.5 * 3600e3;  // lo que se espera al HARMONIE desde que sale el europeo (llega ~1 h después; si falla, se repite a las 2 h)
 const META_EUROPEO = process.env.PREV_META || 'https://api.open-meteo.com/data/ecmwf_ifs025/static/meta.json';
 const AGUANTA = 9 * 3600e3;   // si falta la temperatura de un modelo, se deja la publicada mientras no pase de 9 h
-const VERSION = 20;        // subirla cuando cambie el cálculo: así se rehace en el siguiente pase, sin esperar a un europeo nuevo
+const VERSION = 21;        // subirla cuando cambie el cálculo: así se rehace en el siguiente pase, sin esperar a un europeo nuevo
 const VERSION_TEMP = 13;   // la primera VERSION con el cálculo de temperatura de ahora: ponerla igual a VERSION solo si cambia ese cálculo
 const TZ = 'Europe/Madrid', H = 3600e3, DIAS = 4;
 const TODOS = [1000, 950, 925, 900, 850, 800, 750, 700, 650, 600, 550, 500, 450, 400, 350, 300, 250, 200, 150, 100];
@@ -299,7 +299,10 @@ async function ensemble(S) {
       // Que nieve en Hacinas (caigan copos, cuajen o no): medio litro de precipitación como nieve en el día (0,3 en 6 h)
       p_nieva: prob(x => x.nieva >= (um ?? (ix.length > 8 ? 0.5 : 0.3))), nieve_p50: r1(pct(por.map(x => x.nieve), 50)), nieve_p90: r1(pct(por.map(x => x.nieve), 90)),
       // Probabilidad (% de escenarios) de pasar de cada umbral: lluvia en l/m², nieve que cuaja en Hacinas en cm
-      p_ll: Object.fromEntries([5, 10, 20].map(u => [u, prob(x => x.lluvia > u)])),
+      // (la primera, 1 l/m² o más; sigue yendo la de 5 aunque la web ya no la enseña: lo pidió él, 14/12/2026)
+      p_ll: { 1: prob(x => x.lluvia >= 1), ...Object.fromEntries([5, 10, 20].map(u => [u, prob(x => x.lluvia > u)])) },
+      lluvia_media: r1(por.reduce((s, x) => s + x.lluvia, 0) / n),   // la media de los 51 escenarios, el que menos da y el que más
+      lluvia_min: r1(Math.min(...por.map(x => x.lluvia))), lluvia_max: r1(Math.max(...por.map(x => x.lluvia))),
       p_nv: Object.fromEntries([1, 5, 10].map(u => [u, prob(x => x.nieve > u)])),
       // Cota donde cuaja (la más baja de cada escenario en ese rato, solo de los que dan precipitación): la mediana
       // (cota, para la nieve del día), la media de los escenarios, la del más optimista (la más baja) y la del menos
