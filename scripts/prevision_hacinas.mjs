@@ -51,7 +51,7 @@ const MAXIMO = 8 * 3600e3;    // sin noticias del europeo (o si no se puede mira
 const ESPERA = 2.5 * 3600e3;  // lo que se espera al HARMONIE desde que sale el europeo (llega ~1 h después; si falla, se repite a las 2 h)
 const META_EUROPEO = process.env.PREV_META || 'https://api.open-meteo.com/data/ecmwf_ifs025/static/meta.json';
 const AGUANTA = 9 * 3600e3;   // si falta la temperatura de un modelo, se deja la publicada mientras no pase de 9 h
-const VERSION = 16;        // subirla cuando cambie el cálculo: así se rehace en el siguiente pase, sin esperar a un europeo nuevo
+const VERSION = 17;        // subirla cuando cambie el cálculo: así se rehace en el siguiente pase, sin esperar a un europeo nuevo
 const VERSION_TEMP = 13;   // la primera VERSION con el cálculo de temperatura de ahora: ponerla igual a VERSION solo si cambia ese cálculo
 const TZ = 'Europe/Madrid', H = 3600e3, DIAS = 4;
 const TODOS = [1000, 950, 925, 900, 850, 800, 750, 700, 650, 600, 550, 500, 450, 400, 350, 300, 250, 200, 150, 100];
@@ -472,9 +472,9 @@ async function salidasNiebla(ahora) {
   return S;
 }
 /* Regla suya (13/12/2026): si por la tarde AROME HD y HARMONIE ven niebla y el europeo no, la máxima no puede ser la del
- * europeo, que cuenta con sol: es la media de los tres (el europeo corregido; los otros, tal cual). La curva de ese día pasa
- * poco a poco a la media de 8 a 11 h y vuelve de 17 a 21 h. En 209 tardes de 2026 (maxniebla.py) hubo solo 2 así: error
- * de la media, 0,4 °C; del europeo, 1,6. El HARMONIE, si llega a toda la tarde; si no, se queda la del europeo. */
+ * europeo, que cuenta con sol: es la de los tres, con los pesos de la niebla (el europeo corregido, 50 %; los otros, tal cual, 25 % cada uno; lo pidió él el 13/12/2026: ese día la media a partes iguales dio 7 °C y a las 15:10 había ya 9,1). La curva de ese día pasa
+ * poco a poco a esa mezcla de 8 a 11 h y vuelve de 17 a 21 h. En 209 tardes de 2026 (maxniebla.py) hubo solo 2 así: error
+ * con estos pesos, 0,2 °C; de la media a partes iguales, 0,4; del europeo, 1,6. El HARMONIE, si llega a toda la tarde; si no, se queda la del europeo. */
 const tempAlta = { 'AROME HD': {} };
 function maximaConNiebla(nie, h) {
   for (const { fecha, media3 } of nie || []) {
@@ -486,7 +486,7 @@ function maximaConNiebla(nie, h) {
     const antes = Math.max(...ts.map(t => h[t].t));
     for (const t of ts) {
       const hr = horaDe(t * 1000), w = hr <= 8 || hr >= 21 ? 0 : hr < 11 ? (hr - 8) / 3 : hr <= 17 ? 1 : (21 - hr) / 4;
-      if (w && har[t] != null && hd[t] != null) h[t].t = r1(h[t].t + w * ((h[t].t + har[t] + hd[t]) / 3 - h[t].t));
+      if (w && har[t] != null && hd[t] != null) h[t].t = r1(h[t].t + w * (pesar(h[t].t, (har[t] + hd[t]) / 2) - h[t].t));
     }
     console.log(`Máxima con niebla del ${fecha}: de ${antes} (europeo) a ${Math.max(...ts.map(t => h[t].t))}`);
   }
