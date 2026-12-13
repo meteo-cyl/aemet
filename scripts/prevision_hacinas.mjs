@@ -48,7 +48,7 @@ const HRAYOS = process.env.PREV_HRAYOS || 'https://raw.githubusercontent.com/met
 const LAT = 41.98514, LON = -3.28709, ALTITUD = 1000;   // la estación de Hacinas
 const CADA = 170 * 60e3;   // ~3 h
 const AGUANTA = 9 * 3600e3;   // si falta la temperatura de un modelo, se deja la publicada mientras no pase de 9 h
-const VERSION = 12;        // subirla cuando cambie el cálculo: así se rehace en el siguiente pase, sin esperar las 3 h
+const VERSION = 13;        // subirla cuando cambie el cálculo: así se rehace en el siguiente pase, sin esperar las 3 h
 const TZ = 'Europe/Madrid', H = 3600e3, DIAS = 4;
 const TODOS = [1000, 950, 925, 900, 850, 800, 750, 700, 650, 600, 550, 500, 450, 400, 350, 300, 250, 200, 150, 100];
 const SUPERFICIE = ['temperature_2m', 'dew_point_2m', 'relative_humidity_2m', 'precipitation', 'snowfall', 'wind_speed_10m',
@@ -313,7 +313,7 @@ async function ensemble(S) {
       // bajo cero, de media; y en cuántos hay lluvia engelante
       ...(invs => ({ inv_n: invs.length, inv_media: invs.length ? Math.round(invs.reduce((s2, c) => s2 + c, 0) / invs.length / 50) * 50 : null }))(por.map(x => x.inv).filter(c => c !== null)),
       eng_n: por.filter(x => x.eng).length,
-      racha_p50: Math.round(pct(por.map(x => x.racha), 50)), racha_p90: Math.round(pct(por.map(x => x.racha), 90)),
+      racha_p10: Math.round(pct(por.map(x => x.racha), 10)), racha_p50: Math.round(pct(por.map(x => x.racha), 50)), racha_p90: Math.round(pct(por.map(x => x.racha), 90)),
       ...dirRacha(por),
     };
     // Que cuaje (y más de 1, 5 o 10 cm) nunca puede ser más probable que que nieve, ni 5 cm más que 1 cm: si por
@@ -356,7 +356,7 @@ function dirRacha(por) {
 function conEnsemble(r, e) {
   if (!e || r.vacia) return r;
   const x = { ...r, ens: e, lluvia: e.lluvia_p50, nieve: nivNieveEns(e), nieve_cm: e.nieve_p50, cota: e.cota };
-  return { ...x, racha_fuente: 'ECMWF ENS', racha: e.racha_p50, racha_max: e.racha_p90, racha_dir: e.racha_dir,
+  return { ...x, racha_fuente: 'ECMWF ENS', racha: e.racha_p50, racha_min: e.racha_p10, racha_max: e.racha_p90, racha_dir: e.racha_dir,
     viento: Math.max(nivRacha(e.racha_p50), nivRacha(e.racha_p90) - 1) };
 }
 
