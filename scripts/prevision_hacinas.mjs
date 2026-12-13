@@ -51,7 +51,7 @@ const MAXIMO = 8 * 3600e3;    // sin noticias del europeo (o si no se puede mira
 const ESPERA = 2.5 * 3600e3;  // lo que se espera al HARMONIE desde que sale el europeo (llega ~1 h después; si falla, se repite a las 2 h)
 const META_EUROPEO = process.env.PREV_META || 'https://api.open-meteo.com/data/ecmwf_ifs025/static/meta.json';
 const AGUANTA = 9 * 3600e3;   // si falta la temperatura de un modelo, se deja la publicada mientras no pase de 9 h
-const VERSION = 14;        // subirla cuando cambie el cálculo: así se rehace en el siguiente pase, sin esperar a un europeo nuevo
+const VERSION = 15;        // subirla cuando cambie el cálculo: así se rehace en el siguiente pase, sin esperar a un europeo nuevo
 const VERSION_TEMP = 13;   // la primera VERSION con el cálculo de temperatura de ahora: ponerla igual a VERSION solo si cambia ese cálculo
 const TZ = 'Europe/Madrid', H = 3600e3, DIAS = 4;
 const TODOS = [1000, 950, 925, 900, 850, 800, 750, 700, 650, 600, 550, 500, 450, 400, 350, 300, 250, 200, 150, 100];
@@ -365,8 +365,8 @@ function conEnsemble(r, e) {
 }
 
 /* Nubosidad del HARMONIE-AROME de AEMET en Hacinas (scripts/descargar_harmonie_rayos.py), la última pasada y la de antes:
- * [{t (s): %}, {…}]. Es el HARMONIE hecho para España y el que él mira: el holandés (KNMI), que es el que da Open-Meteo,
- * abría la tarde del 13/12/2026 y el de AEMET la dejaba cerrada (lo vio él). */
+ * [{t (s): %}, {…}]. Es el único HARMONIE que se usa: el holandés (KNMI), que es el que da
+ * Open-Meteo, lo quitó él el 13/12/2026 (ese día abría la tarde y el de AEMET la dejaba cerrada). */
 let aemet = null, aemetT = {};   // aemetT: su temperatura en Hacinas, {t (s): °C}
 async function nubesAemet() {
   if (aemet) return aemet;
@@ -380,11 +380,11 @@ async function nubesAemet() {
   } catch (e) { console.log(`HARMONIE de AEMET: ${e.message}`); aemet = [{}, {}]; }
   return aemet;
 }
-/* AEMET da las nubes en total, sin separar. Valen por las bajas si no hay medias ni altas (según el holandés); si las hay o
- * AEMET no llega a esa hora, las bajas del holandés. */
-const bajaHarmonie = (serie, t, knmi) => (serie[t] != null && (knmi[1] ?? 0) + (knmi[2] ?? 0) < 30 ? serie[t] : knmi[0]);
+/* AEMET da las nubes en total, sin separar. Valen por las bajas si hay pocas (las bajas no pueden ser más) o si no hay
+ * medias ni altas, según el AROME HD y, donde no llega, el europeo. Si las hay, no se sabe (null): esa hora no cuenta. */
+const bajaHarmonie = (total, media, alta) => (total == null ? null : total < 30 || (media ?? 0) + (alta ?? 0) < 30 ? total : null);
 
-/* Nubosidad hora a hora, la media de cinco modelos: AROME HD y HARMONIE, con las nubes del de AEMET (no el tercer día: no llegan enteros), ARPEGE, ICON y ECMWF IFS.
+/* Nubosidad hora a hora, la media de cinco modelos: AROME HD y HARMONIE de AEMET (no el tercer día: no llegan enteros), ARPEGE, ICON y ECMWF IFS.
  * {t (s): {baja, media, alta, tapa (bajas y medias, lo que tapa el sol), niebla, n (modelos)}}. Hasta el 12/12/2026 salía solo
  * del AROME HD; con el sol medido de abril a noviembre de 2026, el error de la mañana siguiente baja de 13,5 a 8,7 puntos.
  * niebla: 0 no, 1 posible, 2 probable. Solo si lo dice su porcentaje (nie), para que el cielo y el porcentaje no se
@@ -394,27 +394,30 @@ const bajaHarmonie = (serie, t, knmi) => (serie[t] != null && (knmi[1] ?? 0) + (
 // El cielo es lo único, con niebla, rayos y tormentas, que no sale del europeo solo (13/12/2026): contra el sol medido
 // (soloeu.py, abril a noviembre de 2026) falla más que la media de los cinco: 12,2 frente a 8,4 por la mañana y 16,7 frente
 // a 12,3 por la tarde. Las horas de niebla, en cambio, son las de AROME HD y HARMONIE, como su porcentaje: así no se contradicen.
-const NUBES = ['meteofrance_arome_france_hd', 'knmi_harmonie_arome_europe', 'meteofrance_arpege_europe', 'icon_eu', 'ecmwf_ifs025'], NUBES_CORTOS = 2;
+const NUBES = ['meteofrance_arome_france_hd', 'harmonie_aemet', 'meteofrance_arpege_europe', 'icon_eu', 'ecmwf_ifs025'], NUBES_CORTOS = 2;   // «harmonie_aemet» no es de Open-Meteo
 // %: el icono de niebla, desde 45 (ya se escribe «50 %»); «Niebla» a secas, desde 65 («70 %»)
 const NIEBLA_MINIMA = 45, NIEBLA_PROBABLE = 65;
 async function nubes(nie) {
   const vars = ['cloud_cover_low', 'cloud_cover_mid', 'cloud_cover_high'], out = {}, pn = Object.fromEntries((nie || []).map(x => [x.fecha, x]));
   const d = await pedir('Nubes', `https://api.open-meteo.com/v1/forecast?${new URLSearchParams({ latitude: LAT, longitude: LON, timeformat: 'unixtime',
-    hourly: [...vars, 'pressure_msl'].join(','), past_hours: 0, models: NUBES.join(','), forecast_hours: 96 })}`, 'PREV_NUB');
+    hourly: [...vars, 'pressure_msl'].join(','), past_hours: 0, models: NUBES.filter(m => m !== 'harmonie_aemet').join(','), forecast_hours: 96 })}`, 'PREV_NUB');
   if (!d) return out;
   const [deAemet] = await nubesAemet();
   d.hourly.time.forEach((t, i) => {
-    const xs = NUBES.filter((m, k) => k >= NUBES_CORTOS || !esTercero(t)).map(m => {
-      const x = vars.map(v => d.hourly[`${v}_${m}`]?.[i]);
-      if (m === NIEBLA_MODELOS.HARMONIE && x.every(v => v != null)) x[0] = bajaHarmonie(deAemet, t, x);
+    const todos = NUBES.map(m => {
+      // Las medias y las altas del HARMONIE, las del AROME HD: AEMET solo da el total
+      const x = vars.map(v => d.hourly[`${v}_${m === 'harmonie_aemet' ? NIEBLA_MODELOS['AROME HD'] : m}`]?.[i]);
+      if (m === 'harmonie_aemet') x[0] = bajaHarmonie(deAemet[t], x[1], x[2]);
       return Object.assign(x, { m });
     }).filter(x => x.every(v => v != null));
+    // El tercer día, AROME HD y HARMONIE no llegan enteros: solo cuentan para las horas de niebla
+    const xs = esTercero(t) ? todos.filter(x => NUBES.indexOf(x.m) >= NUBES_CORTOS) : todos;
     if (xs.length < 2) return;
     const pr = d.hourly.pressure_msl_ecmwf_ifs025?.[i] ?? 0, f = pn[dia(t * 1000)], hr = horaDe(t * 1000), alta = pr >= CNIEBLA.presion[1];
     // Sin porcentaje (pasado el tercer día o sin los modelos de alta resolución) no hay niebla
     const p = (hr < 14 ? f?.p : new Date(t * 1000).getUTCHours() < 18 ? f?.tarde : f?.noche) ?? 0;
     const med = a => a.reduce((s, x) => s + x, 0) / a.length;
-    const bs = xs.map(x => x[0]), ar = xs.filter(x => x.m === NIEBLA_MODELOS['AROME HD'] || x.m === NIEBLA_MODELOS.HARMONIE).map(x => x[0]);
+    const bs = xs.map(x => x[0]), ar = todos.filter(x => x.m === NIEBLA_MODELOS['AROME HD'] || x.m === 'harmonie_aemet').map(x => x[0]);
     // Icono de niebla: con alta presión, si la niebla llega al 50 % y AROME HD y HARMONIE pasan del 50 % de nubes bajas
     const hay = alta && p >= NIEBLA_MINIMA && ar.length > 0 && med(ar) > 50;
     const baja = med(hay ? ar : bs), medias = med(xs.map(x => x[1])), altas = med(xs.map(x => x[2]));
@@ -435,11 +438,10 @@ async function nubes(nie) {
  * resto del año, con viento no). Los límites, en config/niebla_hacinas.json, con lo que acertó contra el sol medido.
  * Cada salida cuenta hora a hora (no la media del rato): así se ve si la niebla levanta o vuelve. La de la noche no está
  * comprobada: la cámara no la ve. La web lo redondea de diez en diez. */
-const NIEBLA_MODELOS = { 'AROME HD': 'meteofrance_arome_france_hd', HARMONIE: 'knmi_harmonie_arome_europe', europeo: 'ecmwf_ifs025' };
+const NIEBLA_MODELOS = { 'AROME HD': 'meteofrance_arome_france_hd', europeo: 'ecmwf_ifs025' };   // los de Open-Meteo; el HARMONIE, de AEMET
 async function salidasNiebla(ahora) {
   const porModelo = await Promise.all(Object.entries(NIEBLA_MODELOS).map(async ([nombre, id]) => {
-    // La última, de la previsión normal: HARMONIE sale cada hora y el archivo de salidas solo guarda las de cada 3 (el
-    // 12/12/2026 se usaba la de las 9, sin nubes, cuando la de las 11 ya las daba todas). La anterior, del archivo.
+    // La última, de la previsión normal (el archivo de salidas va por detrás). La anterior, del archivo.
     const out = [], cada = nombre === 'europeo' ? 6 * H : 3 * H, vars = { latitude: LAT, longitude: LON, models: id, hourly: 'cloud_cover_low,cloud_cover_mid,cloud_cover_high,wind_speed_10m,pressure_msl,temperature_2m', timeformat: 'unixtime', forecast_days: 4 };
     const traer = async url => {
       const r = await fetch(url, { signal: AbortSignal.timeout(30000) }).catch(() => null), h = r && r.ok ? (await r.json()).hourly : null;
@@ -453,34 +455,37 @@ async function salidasNiebla(ahora) {
       const run = new Date(t).toISOString().slice(0, 16), h = await traer(`https://single-runs-api.open-meteo.com/v1/forecast?${new URLSearchParams({ ...vars, run })}`);
       if (h && !igual(h)) out.push({ nombre: `${nombre} ${run.slice(11, 13)}`, h });
     }
-    // El HARMONIE, con las nubes de AEMET: la última pasada en la última salida y la de antes en la anterior
-    if (nombre === 'HARMONIE') (await nubesAemet()).forEach((serie, k) => {
-      const x = out[k]?.h;
-      if (x && Object.keys(serie).length) x.cloud_cover_low = x.time.map((t, i) => bajaHarmonie(serie, t, [x.cloud_cover_low[i], x.cloud_cover_mid?.[i], x.cloud_cover_high?.[i]]));
-      else if (x && k === 1 && Object.keys(aemet[0]).length) out.length = 1;   // sin pasada anterior de AEMET: no se mezcla con el holandés
-    });
     return out;
   }));
-  return porModelo.flat();
+  // El HARMONIE de AEMET, la última pasada y la de antes: las nubes, suyas; para saber si son bajas, las medias y altas del
+  // AROME HD o, donde no llega, del europeo, y de ellos también el viento
+  const S = porModelo.flat(), ref = ['AROME HD última', 'europeo última'].map(n => S.find(x => x.nombre === n)?.h).filter(Boolean);
+  const de = (v, t) => { for (const h of ref) { const y = h[v]?.[h.time.indexOf(t)]; if (y != null) return y; } return null; };
+  (await nubesAemet()).forEach((serie, k) => {
+    const time = Object.keys(serie).map(Number);
+    if (time.length) S.push({ nombre: k ? 'HARMONIE anterior' : 'HARMONIE última', h: { time, cloud_cover_low: time.map(t => bajaHarmonie(serie[t], de('cloud_cover_mid', t), de('cloud_cover_high', t))),
+      wind_speed_10m: time.map(t => de('wind_speed_10m', t)) } });
+  });
+  return S;
 }
 /* Regla suya (13/12/2026): si por la tarde AROME HD y HARMONIE ven niebla y el europeo no, la máxima no puede ser la del
  * europeo, que cuenta con sol: es la media de los tres (el europeo corregido; los otros, tal cual). La curva de ese día pasa
  * poco a poco a la media de 8 a 11 h y vuelve de 17 a 21 h. En 209 tardes de 2026 (maxniebla.py) hubo solo 2 así: error
- * de la media, 0,4 °C; del europeo, 1,6. El HARMONIE, el de AEMET si llega a toda la tarde; si no, el holandés. */
-const tempAlta = { 'AROME HD': {}, HARMONIE: {} };
+ * de la media, 0,4 °C; del europeo, 1,6. El HARMONIE, si llega a toda la tarde; si no, se queda la del europeo. */
+const tempAlta = { 'AROME HD': {} };
 function maximaConNiebla(nie, h) {
   for (const { fecha, media3 } of nie || []) {
     if (!media3) continue;
     const ts = Object.keys(h).map(Number).filter(t => dia(t * 1000) === fecha), centro = ts.filter(t => { const hr = horaDe(t * 1000); return hr >= 11 && hr <= 17; });
     const llega = x => centro.length > 0 && centro.every(t => x[t] != null);
-    const har = llega(aemetT) ? aemetT : tempAlta.HARMONIE, hd = tempAlta['AROME HD'];
+    const har = aemetT, hd = tempAlta['AROME HD'];
     if (!llega(har) || !llega(hd)) { console.log(`Máxima con niebla del ${fecha}: falta un modelo, se queda la del europeo`); continue; }
     const antes = Math.max(...ts.map(t => h[t].t));
     for (const t of ts) {
       const hr = horaDe(t * 1000), w = hr <= 8 || hr >= 21 ? 0 : hr < 11 ? (hr - 8) / 3 : hr <= 17 ? 1 : (21 - hr) / 4;
       if (w && har[t] != null && hd[t] != null) h[t].t = r1(h[t].t + w * ((h[t].t + har[t] + hd[t]) / 3 - h[t].t));
     }
-    console.log(`Máxima con niebla del ${fecha}: de ${antes} (europeo) a ${Math.max(...ts.map(t => h[t].t))}, con el HARMONIE ${har === aemetT ? 'de AEMET' : 'holandés'}`);
+    console.log(`Máxima con niebla del ${fecha}: de ${antes} (europeo) a ${Math.max(...ts.map(t => h[t].t))}`);
   }
 }
 async function niebla(ahora) {
@@ -494,11 +499,16 @@ async function niebla(ahora) {
     const fecha = dia(Date.parse(`${dia(ahora)}T12:00Z`) + i * 24 * H), cerrado = K.cerrado.includes(Number(fecha.slice(5, 7))), m0 = Date.parse(`${fecha}T00:00Z`) / 1000;
     let media3 = false;   // por la tarde, niebla en AROME HD y en HARMONIE y en el europeo no
     const calc = (horasUTC, cuando) => {
-      const de = (h, v) => { const x = horasUTC.map(k => h[v]?.[h.time.indexOf(m0 + k * 3600)]); return x.every(y => y != null) ? x : null; };
-      const xs = S.map(s => ({ nombre: s.nombre, nb: de(s.h, 'cloud_cover_low'), v: de(s.h, 'wind_speed_10m'), pr: de(s.h, 'pressure_msl') })).filter(x => x.nb && x.v);
-      const votan = xs.filter(x => !x.nombre.startsWith('europeo'));   // sin AROME HD ni HARMONIE no hay porcentaje
+      // Las horas que tiene cada salida: pueden faltar las primeras (la pasada del HARMONIE empieza a media mañana), pero no las
+      // últimas: si no llega al final del rato, no cuenta (un día salía un 70 % por dos horas de madrugada)
+      const xs = S.map(s => {
+        const hs = horasUTC.map(k => s.h.time.indexOf(m0 + k * 3600)).filter(k => k >= 0 && s.h.cloud_cover_low[k] != null), de = v => hs.map(k => s.h[v]?.[k]).filter(y => y != null);
+        const fin = s.h.time.includes(m0 + horasUTC.at(-1) * 3600);
+        return { nombre: s.nombre, n: fin ? hs.length : 0, nb: de('cloud_cover_low'), v: hs.map(k => s.h.wind_speed_10m?.[k] ?? 0), pr: de('pressure_msl') };
+      }).filter(x => 2 * x.n >= horasUTC.length);
+      const votan = xs.filter(x => !x.nombre.startsWith('europeo'));   // con menos de dos salidas de AROME HD y HARMONIE no hay porcentaje
       if (votan.length < 2) return null;
-      const prs = xs.filter(x => x.pr).map(x => med(x.pr));   // la presión solo la da el europeo: vale para todas
+      const prs = xs.filter(x => x.pr.length).map(x => med(x.pr));   // la presión solo la da el europeo: vale para todas
       const pr = prs.length ? med(prs) : null, fp = pr === null ? 1 : rampa(pr, ...K.presion);
       xs.forEach(x => { x.voto = med(x.nb.map((b, i) => rampa(b, ...K.nubes) * (cerrado ? 1 : 1 - rampa(x.v[i], ...K.viento)))) * fp; });
       // Cada modelo, la media de sus salidas. El europeo, siempre con su peso; el resto, a medias entre AROME HD y
