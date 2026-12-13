@@ -16,7 +16,7 @@
  *     porcentaje llega al 25 %. Con ella, las probabilidades de lluvia y nieve y la tormenta, un icono y un texto por
  *     día («cielo»).
  *   - Rachas y su dirección: el ensemble del ECMWF (lo normal y lo alto de los 51 escenarios).
- * Reparto suyo (13/12/2026): niebla, AROME HD y HARMONIE; rayos, HARMONIE; tormentas, AROME y ARPEGE; cielo, media de cinco; lo demás, europeo.
+ * Reparto suyo (13/12/2026): niebla, AROME HD y HARMONIE (35 % cada uno) y el europeo (30 %); rayos, HARMONIE; tormentas, AROME y ARPEGE; cielo, media de cinco; lo demás, europeo.
  *   - Lluvia, nieve y rachas con el ensemble del ECMWF (51 escenarios): cuántos dan nieve que cuaja en Hacinas (con la
  *     cota eficiente de cada escenario), lo normal y lo alto de lluvia, nieve y rachas. Solo 3 días: corto plazo.
  *
@@ -48,7 +48,8 @@ const HRAYOS = process.env.PREV_HRAYOS || 'https://raw.githubusercontent.com/met
 const LAT = 41.98514, LON = -3.28709, ALTITUD = 1000;   // la estación de Hacinas
 const CADA = 170 * 60e3;   // ~3 h
 const AGUANTA = 9 * 3600e3;   // si falta la temperatura de un modelo, se deja la publicada mientras no pase de 9 h
-const VERSION = 13;        // subirla cuando cambie el cálculo: así se rehace en el siguiente pase, sin esperar las 3 h
+const VERSION = 14;        // subirla cuando cambie el cálculo: así se rehace en el siguiente pase, sin esperar las 3 h
+const VERSION_TEMP = 13;   // la primera VERSION con el cálculo de temperatura de ahora: ponerla igual a VERSION solo si cambia ese cálculo
 const TZ = 'Europe/Madrid', H = 3600e3, DIAS = 4;
 const TODOS = [1000, 950, 925, 900, 850, 800, 750, 700, 650, 600, 550, 500, 450, 400, 350, 300, 250, 200, 150, 100];
 const SUPERFICIE = ['temperature_2m', 'dew_point_2m', 'relative_humidity_2m', 'precipitation', 'snowfall', 'wind_speed_10m',
@@ -426,7 +427,7 @@ async function nubes(nie) {
 }
 
 /* Probabilidad de niebla de hoy, de mañana y de pasado mañana, en %, por la mañana (5 a 8 UTC), la tarde (12 a 17) y la noche (18 a 22),
- * comparando cuatro salidas: AROME HD y HARMONIE, la última y la anterior (el europeo, fuera desde el 13/12/2026: acierta igual): la parte de ellas que dan nubes bajas con
+ * comparando seis salidas: AROME HD, HARMONIE y el europeo, la última y la anterior de cada uno, el europeo con el 30 % del peso (lo pidió él, 13/12/2026): la parte de ellas que dan nubes bajas con
  * alta presión (regla suya, 12/12/2026: de octubre a marzo, cerrado con alta presión es niebla, toque o no el suelo; el
  * resto del año, con viento no). Los límites, en config/niebla_hacinas.json, con lo que acertó contra el sol medido.
  * Cada salida cuenta hora a hora (no la media del rato): así se ve si la niebla levanta o vuelve. La de la noche no está
@@ -492,16 +493,18 @@ async function niebla(ahora) {
     const calc = (horasUTC, cuando) => {
       const de = (h, v) => { const x = horasUTC.map(k => h[v]?.[h.time.indexOf(m0 + k * 3600)]); return x.every(y => y != null) ? x : null; };
       const xs = S.map(s => ({ nombre: s.nombre, nb: de(s.h, 'cloud_cover_low'), v: de(s.h, 'wind_speed_10m'), pr: de(s.h, 'pressure_msl') })).filter(x => x.nb && x.v);
-      const votan = xs.filter(x => !x.nombre.startsWith('europeo'));   // el europeo solo da la presión (lo pidió él, 13/12/2026)
+      const votan = xs.filter(x => !x.nombre.startsWith('europeo'));   // sin AROME HD ni HARMONIE no hay porcentaje
       if (votan.length < 2) return null;
       const prs = xs.filter(x => x.pr).map(x => med(x.pr));   // la presión solo la da el europeo: vale para todas
       const pr = prs.length ? med(prs) : null, fp = pr === null ? 1 : rampa(pr, ...K.presion);
       xs.forEach(x => { x.voto = med(x.nb.map((b, i) => rampa(b, ...K.nubes) * (cerrado ? 1 : 1 - rampa(x.v[i], ...K.viento)))) * fp; });
-      // Cada modelo, la media de sus salidas, y los dos a partes iguales
-      const de1 = ['AROME HD', 'HARMONIE'].map(m => votan.filter(x => x.nombre.startsWith(m)).map(x => x.voto)).filter(v => v.length).map(med);
-      const eu = xs.filter(x => x.nombre.startsWith('europeo')).map(x => x.voto);
-      if (cuando === 'tarde') media3 = de1.length === 2 && de1.every(v => v >= 0.5) && eu.length > 0 && med(eu) < 0.5;
-      const p = Math.max(Math.min(K.techo, 100 * med(de1)), votan.some(x => med(x.nb) >= K.nubes[1]) ? K.pocas : 0);
+      // Cada modelo, la media de sus salidas. El europeo, siempre con su peso; el resto, a medias entre AROME HD y
+      // HARMONIE, o todo para el que haya (el AROME HD no llega a la noche de mañana)
+      const voto = m => { const v = xs.filter(x => x.nombre.startsWith(m)).map(x => x.voto); return v.length ? med(v) : null; };
+      const de1 = ['AROME HD', 'HARMONIE'].map(voto).filter(v => v !== null), eu = voto('europeo');
+      const total = eu === null ? med(de1) : (K.europeo * eu + (100 - K.europeo) * med(de1)) / 100;
+      if (cuando === 'tarde') media3 = de1.length === 2 && de1.every(v => v >= 0.5) && eu !== null && eu < 0.5;
+      const p = Math.max(Math.min(K.techo, 100 * total), votan.some(x => med(x.nb) >= K.nubes[1]) ? K.pocas : 0);
       console.log(`Niebla del ${fecha}, ${cuando}: ${p.toFixed(1)} % · ${pr === null ? 'sin presión' : Math.round(pr) + ' hPa'} · ${xs.map(x => `${x.nombre}: nubes ${Math.round(med(x.nb))} %, viento ${Math.round(med(x.v))}`).join('; ')}`);
       return r1(p);
     };
@@ -647,8 +650,8 @@ async function main() {
   // La temperatura de hoy (mínima, máxima y hora a hora) es la de la primera pasada del día y ya no se toca: que el día en
   // curso cambie en cada pasada no es serio (lo pidió él, 13/12/2026). No se fija la víspera porque la mínima falla más
   // (1,9 °C de media frente a 1,3; fijar.py). Lo demás (cielo, niebla, lluvia, tormenta, viento) sí se actualiza.
-  // Solo se rehace si cambia el cálculo (VERSION), que es por orden suya.
-  const hoy = dia(ahora), deHoy = antes && !antes.incompleta && antes.version === VERSION && dia(Date.parse(antes.generado)) === hoy ? antes.dias?.find(x => x.fecha === hoy) : null;
+  // Solo se rehace si cambia el cálculo de la temperatura (VERSION_TEMP), que es por orden suya.
+  const hoy = dia(ahora), deHoy = antes && !antes.incompleta && antes.version >= VERSION_TEMP && dia(Date.parse(antes.generado)) === hoy ? antes.dias?.find(x => x.fecha === hoy) : null;
   const fija = deHoy?.temp?.fuente === 'ecmwf' ? deHoy : null;
   if (fija) for (const [t, v] of antes.horas) if (dia(t * 1000) === hoy && tc.h[t]) tc.h[t].t = v;
   console.log(`Temperatura de hoy: ${fija ? `la de la primera pasada del día (${fija.tmin} / ${fija.tmax})` : 'se calcula ahora y queda fija'}`);
