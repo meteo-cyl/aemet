@@ -26,7 +26,7 @@ Sale (los dos los sube scripts/subir_aemet.py datos/hrayos, cifrados, a la carpe
                              en tramos seguidos de puntos con el mismo valor: [inicio, largo, tramo, inicio, …],
                              con los puntos numerados fila a fila desde el suroeste (fila 0 = la más al sur).
 
-Del mismo paquete sale además la nubosidad (campo 71, en %) en la estación de Hacinas, hora a hora, para su previsión
+Del mismo paquete salen además la nubosidad (campo 71, en %) y la temperatura (campo 11) en la estación de Hacinas, hora a hora, para su previsión
 (scripts/prevision_hacinas.mjs): va en indice.json, «nubes_hacinas», con la pasada de antes en «antes».
 
 Si la pasada ya está descargada (la de --anterior), no se hace nada: antes de bajar los 22 MB se mira el nombre
@@ -53,6 +53,7 @@ URL = "https://www.aemet.es/es/api-eltiempo/modelos/download/harmonie/PB"
 SALIDA = comun.DATOS / "hrayos"
 CAMPO = re.compile(r"down_(\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d)[^_]*_207(_3HH)?\.tif$")
 NUBES = re.compile(r"down_(\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d)[^_]*_71\.tif$")
+TEMPERATURA = re.compile(r"down_(\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d)[^_]*_11\.tif$")
 HACINAS = (41.98514, -3.28709)
 HORAS_MIN = 36       # con menos horas, la pasada se da por incompleta
 DISTANCIA_MAX = 90   # un color más lejos que esto de todos los de la escala no es de la escala (se ignora)
@@ -130,12 +131,24 @@ def nubosidad(im, punto):
     return round(float(np.mean([valor[k] for k in t.ravel()])))
 
 
+def temperatura(im, punto):
+    """Temperatura a 2 m (°C) en un punto: la media de los 3 × 3 píxeles, cada uno a la mitad de su tramo (AEMET la
+    da de 2 en 2 °C). None si algún píxel no está en la escala o cae en un tramo abierto."""
+    tramos, colores = escala(im.tag_v2.get(GDAL_METADATA, ""))
+    dx, dy = im.tag_v2[ESCALA_PIXEL][:2]
+    oeste, norte = im.tag_v2[PUNTO_ATADO][3:5]
+    x, y = int((punto[1] - oeste) / dx), int((norte - punto[0]) / dy)
+    t, _ = clasificar(np.asarray(im)[y - 1:y + 2, x - 1:x + 2], colores)
+    v = [None if k == 0 or tramos[k - 1][1] is None else (tramos[k - 1][0] + tramos[k - 1][1]) / 2 for k in t.ravel()]
+    return None if None in v else round(float(np.mean(v)), 1)
+
+
 def main():
     anterior = {}
     if "--anterior" in sys.argv:
         anterior = comun.leer_json(sys.argv[sys.argv.index("--anterior") + 1], {})
     nombre = nombre_remoto()
-    if nombre and nombre == anterior.get("fichero") and "nubes_hacinas" in anterior:
+    if nombre and nombre == anterior.get("fichero") and "nubes_hacinas" in anterior and "temp_hacinas" in anterior:
         print(f"La pasada de {anterior.get('pasada')} ({nombre}) ya estaba descargada: nada que hacer.")
         return
     datos = comun.descargar(URL, intentos=3, tiempo=180)
@@ -144,7 +157,7 @@ def main():
     marcos = {"h1": {}, "h3": {}}
     tramos = colores = rejilla = None
     ignorados = 0
-    nubes = {}
+    nubes, temp = {}, {}
     with tarfile.open(fileobj=io.BytesIO(datos), mode="r:gz") as tar:
         for miembro in tar:
             if (n := NUBES.search(miembro.name)) and miembro.isfile():
@@ -155,6 +168,16 @@ def main():
                     nubes[int(fecha.timestamp())] = nubosidad(im, HACINAS)
                 except Exception as e:   # noqa: BLE001
                     print(f"{miembro.name}: no se ha podido leer la nubosidad: {e}")
+                continue
+            if (n := TEMPERATURA.search(miembro.name)) and miembro.isfile():
+                try:
+                    im = Image.open(io.BytesIO(tar.extractfile(miembro).read()))
+                    im.load()
+                    fecha = datetime.strptime(n.group(1), "%Y-%m-%dT%H:%M:%S").replace(tzinfo=timezone.utc)
+                    if (v := temperatura(im, HACINAS)) is not None:
+                        temp[int(fecha.timestamp())] = v
+                except Exception as e:   # noqa: BLE001
+                    print(f"{miembro.name}: no se ha podido leer la temperatura: {e}")
                 continue
             m = CAMPO.search(miembro.name)
             if not m or not miembro.isfile():
@@ -196,6 +219,7 @@ def main():
         "unidad": "rayos/km²", "tramos": tramos, "colores": ["#%02x%02x%02x" % c for c in colores],
         "rejilla": rejilla,
         "nubes_hacinas": {"t": sorted(nubes), "v": [nubes[t] for t in sorted(nubes)]},
+        "temp_hacinas": {"t": sorted(temp), "v": [temp[t] for t in sorted(temp)]},
     }
     # La pasada de antes (si de verdad es otra), para comparar las dos
     otra = anterior if anterior.get("pasada") != indice["pasada"] else (anterior.get("nubes_hacinas") or {}).get("antes")

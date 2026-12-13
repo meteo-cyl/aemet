@@ -48,7 +48,7 @@ const HRAYOS = process.env.PREV_HRAYOS || 'https://raw.githubusercontent.com/met
 const LAT = 41.98514, LON = -3.28709, ALTITUD = 1000;   // la estación de Hacinas
 const CADA = 170 * 60e3;   // ~3 h
 const AGUANTA = 9 * 3600e3;   // si falta la temperatura de un modelo, se deja la publicada mientras no pase de 9 h
-const VERSION = 11;        // subirla cuando cambie el cálculo: así se rehace en el siguiente pase, sin esperar las 3 h
+const VERSION = 12;        // subirla cuando cambie el cálculo: así se rehace en el siguiente pase, sin esperar las 3 h
 const TZ = 'Europe/Madrid', H = 3600e3, DIAS = 4;
 const TODOS = [1000, 950, 925, 900, 850, 800, 750, 700, 650, 600, 550, 500, 450, 400, 350, 300, 250, 200, 150, 100];
 const SUPERFICIE = ['temperature_2m', 'dew_point_2m', 'relative_humidity_2m', 'precipitation', 'snowfall', 'wind_speed_10m',
@@ -363,7 +363,7 @@ function conEnsemble(r, e) {
 /* Nubosidad del HARMONIE-AROME de AEMET en Hacinas (scripts/descargar_harmonie_rayos.py), la última pasada y la de antes:
  * [{t (s): %}, {…}]. Es el HARMONIE hecho para España y el que él mira: el holandés (KNMI), que es el que da Open-Meteo,
  * abría la tarde del 13/12/2026 y el de AEMET la dejaba cerrada (lo vio él). */
-let aemet = null;
+let aemet = null, aemetT = {};   // aemetT: su temperatura en Hacinas, {t (s): °C}
 async function nubesAemet() {
   if (aemet) return aemet;
   const serie = x => (x?.t ? Object.fromEntries(x.t.map((t, i) => [t, x.v[i]])) : {});
@@ -371,6 +371,7 @@ async function nubesAemet() {
     const ruta = `${HRAYOS}/indice.json`, ind = /^https?:/.test(ruta) ? await bajar(ruta) : JSON.parse(fs.readFileSync(ruta, 'utf8')), n = ind.nubes_hacinas;
     // Con más de un día, no vale
     aemet = n && Date.now() - Date.parse(ind.pasada) < 24 * H ? [serie(n), serie(n.antes)] : [{}, {}];
+    if (Date.now() - Date.parse(ind.pasada) < 24 * H) aemetT = serie(ind.temp_hacinas);
     console.log(`HARMONIE de AEMET: pasada de ${ind.pasada}, ${Object.keys(aemet[0]).length} h de nubes (y ${Object.keys(aemet[1]).length} de la anterior)`);
   } catch (e) { console.log(`HARMONIE de AEMET: ${e.message}`); aemet = [{}, {}]; }
   return aemet;
@@ -435,7 +436,7 @@ async function salidasNiebla(ahora) {
   const porModelo = await Promise.all(Object.entries(NIEBLA_MODELOS).map(async ([nombre, id]) => {
     // La última, de la previsión normal: HARMONIE sale cada hora y el archivo de salidas solo guarda las de cada 3 (el
     // 12/12/2026 se usaba la de las 9, sin nubes, cuando la de las 11 ya las daba todas). La anterior, del archivo.
-    const out = [], cada = nombre === 'europeo' ? 6 * H : 3 * H, vars = { latitude: LAT, longitude: LON, models: id, hourly: 'cloud_cover_low,cloud_cover_mid,cloud_cover_high,wind_speed_10m,pressure_msl', timeformat: 'unixtime', forecast_days: 4 };
+    const out = [], cada = nombre === 'europeo' ? 6 * H : 3 * H, vars = { latitude: LAT, longitude: LON, models: id, hourly: 'cloud_cover_low,cloud_cover_mid,cloud_cover_high,wind_speed_10m,pressure_msl,temperature_2m', timeformat: 'unixtime', forecast_days: 4 };
     const traer = async url => {
       const r = await fetch(url, { signal: AbortSignal.timeout(30000) }).catch(() => null), h = r && r.ok ? (await r.json()).hourly : null;
       return h && h.cloud_cover_low.some(v => v != null) ? h : null;
@@ -458,11 +459,36 @@ async function salidasNiebla(ahora) {
   }));
   return porModelo.flat();
 }
+/* Regla suya (13/12/2026): si por la tarde AROME HD y HARMONIE ven niebla y el europeo no, la máxima no puede ser la del
+ * europeo, que cuenta con sol: es la media de los tres (el europeo corregido; los otros, tal cual). La curva de ese día pasa
+ * poco a poco a la media de 8 a 11 h y vuelve de 17 a 21 h. En 209 tardes de 2026 (maxniebla.py) hubo solo 2 así: error
+ * de la media, 0,4 °C; del europeo, 1,6. El HARMONIE, el de AEMET si llega a toda la tarde; si no, el holandés. */
+const tempAlta = { 'AROME HD': {}, HARMONIE: {} };
+function maximaConNiebla(nie, h) {
+  for (const { fecha, media3 } of nie || []) {
+    if (!media3) continue;
+    const ts = Object.keys(h).map(Number).filter(t => dia(t * 1000) === fecha), centro = ts.filter(t => { const hr = horaDe(t * 1000); return hr >= 11 && hr <= 17; });
+    const llega = x => centro.length > 0 && centro.every(t => x[t] != null);
+    const har = llega(aemetT) ? aemetT : tempAlta.HARMONIE, hd = tempAlta['AROME HD'];
+    if (!llega(har) || !llega(hd)) { console.log(`Máxima con niebla del ${fecha}: falta un modelo, se queda la del europeo`); continue; }
+    const antes = Math.max(...ts.map(t => h[t].t));
+    for (const t of ts) {
+      const hr = horaDe(t * 1000), w = hr <= 8 || hr >= 21 ? 0 : hr < 11 ? (hr - 8) / 3 : hr <= 17 ? 1 : (21 - hr) / 4;
+      if (w && har[t] != null && hd[t] != null) h[t].t = r1(h[t].t + w * ((h[t].t + har[t] + hd[t]) / 3 - h[t].t));
+    }
+    console.log(`Máxima con niebla del ${fecha}: de ${antes} (europeo) a ${Math.max(...ts.map(t => h[t].t))}, con el HARMONIE ${har === aemetT ? 'de AEMET' : 'holandés'}`);
+  }
+}
 async function niebla(ahora) {
   const S = await salidasNiebla(ahora), K = CNIEBLA, med = a => a.reduce((s, x) => s + x, 0) / a.length;
+  for (const m of Object.keys(tempAlta)) {
+    const u = S.find(s => s.nombre === `${m} última`)?.h;
+    if (u?.temperature_2m) tempAlta[m] = Object.fromEntries(u.time.map((t, i) => [t, u.temperature_2m[i]]));
+  }
   const rampa = (x, a, b) => Math.max(0, Math.min(1, (x - a) / (b - a)));
   return [0, 1, 2].map(i => {
     const fecha = dia(Date.parse(`${dia(ahora)}T12:00Z`) + i * 24 * H), cerrado = K.cerrado.includes(Number(fecha.slice(5, 7))), m0 = Date.parse(`${fecha}T00:00Z`) / 1000;
+    let media3 = false;   // por la tarde, niebla en AROME HD y en HARMONIE y en el europeo no
     const calc = (horasUTC, cuando) => {
       const de = (h, v) => { const x = horasUTC.map(k => h[v]?.[h.time.indexOf(m0 + k * 3600)]); return x.every(y => y != null) ? x : null; };
       const xs = S.map(s => ({ nombre: s.nombre, nb: de(s.h, 'cloud_cover_low'), v: de(s.h, 'wind_speed_10m'), pr: de(s.h, 'pressure_msl') })).filter(x => x.nb && x.v);
@@ -473,12 +499,14 @@ async function niebla(ahora) {
       xs.forEach(x => { x.voto = med(x.nb.map((b, i) => rampa(b, ...K.nubes) * (cerrado ? 1 : 1 - rampa(x.v[i], ...K.viento)))) * fp; });
       // Cada modelo, la media de sus salidas, y los dos a partes iguales
       const de1 = ['AROME HD', 'HARMONIE'].map(m => votan.filter(x => x.nombre.startsWith(m)).map(x => x.voto)).filter(v => v.length).map(med);
+      const eu = xs.filter(x => x.nombre.startsWith('europeo')).map(x => x.voto);
+      if (cuando === 'tarde') media3 = de1.length === 2 && de1.every(v => v >= 0.5) && eu.length > 0 && med(eu) < 0.5;
       const p = Math.max(Math.min(K.techo, 100 * med(de1)), votan.some(x => med(x.nb) >= K.nubes[1]) ? K.pocas : 0);
       console.log(`Niebla del ${fecha}, ${cuando}: ${p.toFixed(1)} % · ${pr === null ? 'sin presión' : Math.round(pr) + ' hPa'} · ${xs.map(x => `${x.nombre}: nubes ${Math.round(med(x.nb))} %, viento ${Math.round(med(x.v))}`).join('; ')}`);
       return r1(p);
     };
     const m = calc([5, 6, 7, 8], 'mañana'), t = calc([12, 13, 14, 15, 16, 17], 'tarde'), n = calc([18, 19, 20, 21, 22], 'noche');
-    return m !== null || t !== null || n !== null ? { fecha, p: m, tarde: t, noche: n } : null;
+    return m !== null || t !== null || n !== null ? { fecha, p: m, tarde: t, noche: n, ...(media3 ? { media3 } : {}) } : null;
   }).filter(Boolean);
 }
 
@@ -615,10 +643,12 @@ async function main() {
   if (incompleta) {
     if (antes && !antes.incompleta && antes.dias?.[0]?.temp?.fuente && ahora - Date.parse(antes.generado) < AGUANTA) throw new Error('no hay temperatura corregida: se deja la publicada');
   }
+  maximaConNiebla(nie, tc.h);
   // La temperatura de hoy (mínima, máxima y hora a hora) es la de la primera pasada del día y ya no se toca: que el día en
   // curso cambie en cada pasada no es serio (lo pidió él, 13/12/2026). No se fija la víspera porque la mínima falla más
   // (1,9 °C de media frente a 1,3; fijar.py). Lo demás (cielo, niebla, lluvia, tormenta, viento) sí se actualiza.
-  const hoy = dia(ahora), deHoy = antes && !antes.incompleta && dia(Date.parse(antes.generado)) === hoy ? antes.dias?.find(x => x.fecha === hoy) : null;
+  // Solo se rehace si cambia el cálculo (VERSION), que es por orden suya.
+  const hoy = dia(ahora), deHoy = antes && !antes.incompleta && antes.version === VERSION && dia(Date.parse(antes.generado)) === hoy ? antes.dias?.find(x => x.fecha === hoy) : null;
   const fija = deHoy?.temp?.fuente === 'ecmwf' ? deHoy : null;
   if (fija) for (const [t, v] of antes.horas) if (dia(t * 1000) === hoy && tc.h[t]) tc.h[t].t = v;
   console.log(`Temperatura de hoy: ${fija ? `la de la primera pasada del día (${fija.tmin} / ${fija.tmax})` : 'se calcula ahora y queda fija'}`);
