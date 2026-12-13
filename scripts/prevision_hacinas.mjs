@@ -51,7 +51,7 @@ const MAXIMO = 8 * 3600e3;    // sin noticias del europeo (o si no se puede mira
 const ESPERA = 2.5 * 3600e3;  // lo que se espera al HARMONIE desde que sale el europeo (llega ~1 h después; si falla, se repite a las 2 h)
 const META_EUROPEO = process.env.PREV_META || 'https://api.open-meteo.com/data/ecmwf_ifs025/static/meta.json';
 const AGUANTA = 9 * 3600e3;   // si falta la temperatura de un modelo, se deja la publicada mientras no pase de 9 h
-const VERSION = 17;        // subirla cuando cambie el cálculo: así se rehace en el siguiente pase, sin esperar a un europeo nuevo
+const VERSION = 18;        // subirla cuando cambie el cálculo: así se rehace en el siguiente pase, sin esperar a un europeo nuevo
 const VERSION_TEMP = 13;   // la primera VERSION con el cálculo de temperatura de ahora: ponerla igual a VERSION solo si cambia ese cálculo
 const TZ = 'Europe/Madrid', H = 3600e3, DIAS = 4;
 const TODOS = [1000, 950, 925, 900, 850, 800, 750, 700, 650, 600, 550, 500, 450, 400, 350, 300, 250, 200, 150, 100];
@@ -421,14 +421,19 @@ async function nubes(nie) {
     const med = a => a.reduce((s, x) => s + x, 0) / a.length;
     const bs = xs.map(x => x[0]), ar = todos.filter(x => x.m === NIEBLA_MODELOS['AROME HD'] || x.m === 'harmonie_aemet').map(x => x[0]);
     // Icono de niebla: con alta presión, si la niebla llega al 50 % y a esa hora las nubes bajas también, con los mismos pesos
-    const eu = todos.find(x => x.m === NIEBLA_MODELOS.europeo)?.[0], con = ar.length ? pesar(eu, med(ar)) : 0;
-    const hay = alta && p >= NIEBLA_MINIMA && con >= NIEBLA_MINIMA;
-    const baja = hay ? con : med(bs), medias = med(xs.map(x => x[1])), altas = med(xs.map(x => x[2]));
+    // (donde no llegan AROME HD ni HARMONIE, el otro 50 % es de ARPEGE e ICON)
+    const eu = todos.find(x => x.m === NIEBLA_MODELOS.europeo)?.[0], otros = xs.filter(x => x.m !== NIEBLA_MODELOS.europeo).map(x => x[0]);
+    const con = pesar(eu, med(ar.length ? ar : otros));
+    const hay = alta && ar.length > 0 && p >= NIEBLA_MINIMA && con >= NIEBLA_MINIMA;
+    // Nubes bajas con alta presión: los pesos de la niebla, y por debajo del 50 % no salen (lo pidió él, 13/12/2026: la fila
+    // daba un 60 % con un 30 % de niebla). Con presión más baja, la media de los cinco y sin corte: contra el sol medido, el
+    // corte fallaba más esos días (15,6 frente a 13,1 por la tarde; con alta presión, 11,2 frente a 11,8; bajas50.py)
+    const baja = !alta ? med(bs) : con >= NIEBLA_MINIMA ? con : 0, medias = med(xs.map(x => x[1])), altas = med(xs.map(x => x[2]));
     const duda = alta && Math.max(...bs) >= 85 && Math.min(...bs) <= 20;
     // pr_: las nubes de cada capa que pinta la web, las mismas que deciden el icono, de diez en diez y como mucho 90
     const prob = v => Math.min(90, Math.round(v / 10) * 10);
     out[t] = { pr_: [prob(baja), prob(medias), prob(altas)], baja: Math.round(baja), media: Math.round(medias), alta: Math.round(altas),
-      tapa: hay ? 100 - (100 - baja) * (100 - medias) / 100 : med(xs.map(x => 100 - (100 - x[0]) * (100 - x[1]) / 100)),
+      tapa: alta ? 100 - (100 - baja) * (100 - medias) / 100 : med(xs.map(x => 100 - (100 - x[0]) * (100 - x[1]) / 100)),
       niebla: hay ? (p >= NIEBLA_PROBABLE ? 2 : 1) : 0, duda: duda && !hay ? 1 : 0, n: xs.length };
   });
   console.log(`Nubes: ${Object.keys(out).length} h, ${Object.values(out).filter(x => x.n === NUBES.length).length} de ellas con los cinco modelos; en duda, ${Object.values(out).filter(x => x.duda).length} h; niebla, ${Object.values(out).filter(x => x.niebla).length} h`);
