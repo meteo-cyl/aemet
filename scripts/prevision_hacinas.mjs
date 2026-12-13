@@ -30,7 +30,7 @@
  *   helada    1 mínima de 0 °C o menos, 2 de −3 °C o menos, 3 de −6 °C o menos
  *   rachas    1 desde 50 km/h, 2 desde 70, 3 desde 90 (la racha normal del ensemble; la alta, un nivel menos)
  *
- * Se rehace como mucho cada ~3 h (mira la hora de la que hay publicada) y se publica en la rama «hacinas»
+ * Se rehace cuando sale una pasada nueva del europeo (4 al día) y tras la medianoche (toca), y se publica en la rama «hacinas»
  * (hacinas.json, sin historial). Meteohacinas lo lee de ahí: no gasta cupo de Open-Meteo por visita.
  *
  * Uso:  node scripts/prevision_hacinas.mjs --toca                         sale bien (0) si toca rehacerla, si no 1
@@ -46,9 +46,10 @@ const [, , SONDEO, SALIDA] = process.argv;
 const PUBLICADO = process.env.PREV_PUBLICADO || 'https://raw.githubusercontent.com/meteo-cyl/aemet/hacinas/hacinas.json';
 const HRAYOS = process.env.PREV_HRAYOS || 'https://raw.githubusercontent.com/meteo-cyl/aemet/hrayos/datos/hrayos';
 const LAT = 41.98514, LON = -3.28709, ALTITUD = 1000;   // la estación de Hacinas
-const CADA = 170 * 60e3;   // ~3 h
+const MAXIMO = 8 * 3600e3;    // sin noticias del europeo (o si no se puede mirar), se rehace igualmente: la web la quita a las 12 h
+const META_EUROPEO = process.env.PREV_META || 'https://api.open-meteo.com/data/ecmwf_ifs025/static/meta.json';
 const AGUANTA = 9 * 3600e3;   // si falta la temperatura de un modelo, se deja la publicada mientras no pase de 9 h
-const VERSION = 14;        // subirla cuando cambie el cálculo: así se rehace en el siguiente pase, sin esperar las 3 h
+const VERSION = 14;        // subirla cuando cambie el cálculo: así se rehace en el siguiente pase, sin esperar a un europeo nuevo
 const VERSION_TEMP = 13;   // la primera VERSION con el cálculo de temperatura de ahora: ponerla igual a VERSION solo si cambia ese cálculo
 const TZ = 'Europe/Madrid', H = 3600e3, DIAS = 4;
 const TODOS = [1000, 950, 925, 900, 850, 800, 750, 700, 650, 600, 550, 500, 450, 400, 350, 300, 250, 200, 150, 100];
@@ -622,12 +623,24 @@ function resumen(hs) {
   };
 }
 
-/* ¿Toca rehacerla? Si la publicada tiene menos de ~3 h, no (así no se baja sondeo.js ni se gasta cupo cada 10 min). */
+/* La última pasada del europeo en Open-Meteo, en segundos. Recién puesta no está aún en todos sus servidores: se espera
+ * 10 min. null si no se puede saber. */
+async function pasadaEuropeo() {
+  const m = await bajar(META_EUROPEO).catch(() => null);
+  return m?.last_run_initialisation_time && Date.now() - m.last_run_availability_time * 1000 > 10 * 60e3 ? m.last_run_initialisation_time : null;
+}
+
+/* ¿Toca rehacerla? Solo cuando sale una pasada del europeo posterior a la que usó la publicada, salga lo que salga de los
+ * demás, de los que se coge lo último que haya (lo pidió él, 13/12/2026; antes, cada ~3 h). Y pasada la medianoche, que es
+ * cuando se fija la temperatura del día que empieza. */
 async function toca() {
   const antes = await bajar(PUBLICADO).catch(() => null);
   // Recién pasada la medianoche, siempre: la temperatura del día que empieza se calcula entonces y ya no cambia
-  if (antes && antes.version === VERSION && !antes.incompleta && dia(Date.parse(antes.generado)) === dia(Date.now()) && Date.now() - Date.parse(antes.generado) < CADA) { console.log(`Previsión de Hacinas: la publicada es de ${antes.generado}; todavía no toca`); return false; }
-  return true;
+  const edad = antes ? Date.now() - Date.parse(antes.generado) : Infinity;
+  if (!antes || antes.version !== VERSION || antes.incompleta || dia(Date.parse(antes.generado)) !== dia(Date.now()) || edad >= MAXIMO) return true;
+  if (await pasadaEuropeo() > (antes.europeo ?? 0)) { console.log('Previsión de Hacinas: hay un europeo nuevo'); return true; }
+  console.log(`Previsión de Hacinas: la publicada es de ${antes.generado} y no hay un europeo nuevo; todavía no toca`);
+  return false;
 }
 
 async function main() {
@@ -635,6 +648,7 @@ async function main() {
   const ctx = vm.createContext({ console, window: { devicePixelRatio: 1 } });
   vm.runInContext(`${fs.readFileSync(SONDEO, 'utf8')}\n;globalThis.Sondeo = Sondeo;`, ctx);
   const S = ctx.Sondeo;
+  const europeo = await pasadaEuropeo();   // antes de bajar nada: si sale otra mientras tanto, se rehace en el pase siguiente
   const [ar, ap] = [await horas(S, MODELOS[0]), await horas(S, MODELOS[1])], ry = await rayos();
   const nie = await niebla(ahora).catch(e => { console.log(`Niebla: ${e.message}`); return null; });
   const tc = await temperaturas(), ens = await ensemble(S), nub = await nubes(nie);
@@ -670,6 +684,7 @@ async function main() {
   }
   const salida = {
     sitio: 'Hacinas', altitud: ALTITUD, generado: new Date(ahora).toISOString(), rayos: ry.pasada,
+    europeo: europeo ?? antes?.europeo ?? null,   // la pasada del europeo, en segundos: con ella se sabe si toca rehacerla
     rayos_hasta: ry.hasta ? new Date(ry.hasta * 1000).toISOString() : null,
     fuentes: 'AROME, AROME HD y ARPEGE de Météo-France, ICON del DWD y ECMWF (IFS y ensemble) por Open-Meteo (CC BY 4.0); rayos previstos del HARMONIE-AROME, © AEMET',
     correccion: { desde: CORR.desde, hasta: CORR.hasta },

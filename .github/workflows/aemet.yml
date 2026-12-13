@@ -106,7 +106,7 @@ jobs:
           python3 scripts/avisos_hosting.py subir /tmp/avisos
 
       # Previsión automática de Hacinas para el apartado «Predicción» de Meteohacinas
-      # (scripts/prevision_hacinas.mjs): cielo, niebla, temperatura, lluvia, nieve, tormenta y viento, cada ~3 h. Va a la
+      # (scripts/prevision_hacinas.mjs): cielo, niebla, temperatura, lluvia, nieve, tormenta y viento, cuando sale un europeo nuevo. Va a la
       # rama «hacinas» (hacinas.json, sin historial) y Meteohacinas la lee de ahí. Necesita el sondeo.js del visor: el
       # que ya bajaron los avisos o, si no, se baja del hosting igual que ellos.
       - name: Previsión automática de Hacinas
