@@ -30,7 +30,8 @@
  *   helada    1 mínima de 0 °C o menos, 2 de −3 °C o menos, 3 de −6 °C o menos
  *   rachas    1 desde 50 km/h, 2 desde 70, 3 desde 90 (la racha normal del ensemble; la alta, un nivel menos)
  *
- * Se rehace cuando sale una pasada nueva del europeo (4 al día) y tras la medianoche (toca), y se publica en la rama «hacinas»
+ * Se rehace cuando sale una pasada nueva del europeo (4 al día), en cuanto está también la del HARMONIE que le toca, y
+ * tras la medianoche (toca), y se publica en la rama «hacinas»
  * (hacinas.json, sin historial). Meteohacinas lo lee de ahí: no gasta cupo de Open-Meteo por visita.
  *
  * Uso:  node scripts/prevision_hacinas.mjs --toca                         sale bien (0) si toca rehacerla, si no 1
@@ -47,6 +48,7 @@ const PUBLICADO = process.env.PREV_PUBLICADO || 'https://raw.githubusercontent.c
 const HRAYOS = process.env.PREV_HRAYOS || 'https://raw.githubusercontent.com/meteo-cyl/aemet/hrayos/datos/hrayos';
 const LAT = 41.98514, LON = -3.28709, ALTITUD = 1000;   // la estación de Hacinas
 const MAXIMO = 8 * 3600e3;    // sin noticias del europeo (o si no se puede mirar), se rehace igualmente: la web la quita a las 12 h
+const ESPERA = 2.5 * 3600e3;  // lo que se espera al HARMONIE desde que sale el europeo (llega ~1 h después; si falla, se repite a las 2 h)
 const META_EUROPEO = process.env.PREV_META || 'https://api.open-meteo.com/data/ecmwf_ifs025/static/meta.json';
 const AGUANTA = 9 * 3600e3;   // si falta la temperatura de un modelo, se deja la publicada mientras no pase de 9 h
 const VERSION = 14;        // subirla cuando cambie el cálculo: así se rehace en el siguiente pase, sin esperar a un europeo nuevo
@@ -623,22 +625,30 @@ function resumen(hs) {
   };
 }
 
-/* La última pasada del europeo en Open-Meteo, en segundos. Recién puesta no está aún en todos sus servidores: se espera
- * 10 min. null si no se puede saber. */
+/* La última pasada del europeo en Open-Meteo (pasada y sale, la hora a la que la puso, en segundos). Recién puesta no está
+ * aún en todos sus servidores: se espera 10 min. null si no se puede saber. */
 async function pasadaEuropeo() {
   const m = await bajar(META_EUROPEO).catch(() => null);
-  return m?.last_run_initialisation_time && Date.now() - m.last_run_availability_time * 1000 > 10 * 60e3 ? m.last_run_initialisation_time : null;
+  return m?.last_run_initialisation_time && Date.now() - m.last_run_availability_time * 1000 > 10 * 60e3 ? { pasada: m.last_run_initialisation_time, sale: m.last_run_availability_time } : null;
 }
 
-/* ¿Toca rehacerla? Solo cuando sale una pasada del europeo posterior a la que usó la publicada, salga lo que salga de los
- * demás, de los que se coge lo último que haya (lo pidió él, 13/12/2026; antes, cada ~3 h). Y pasada la medianoche, que es
- * cuando se fija la temperatura del día que empieza. */
+/* ¿Toca rehacerla? Solo cuando sale una pasada del europeo posterior a la que usó la publicada (lo pidió
+ * él, 13/12/2026; antes, cada ~3 h), y esperando a que llegue el HARMONIE de AEMET que le toca, el de 6 h más tarde (con el
+ * europeo de las 12 va el HARMONIE de las 18). De los demás se coge lo último que haya. Y pasada la medianoche, que es cuando
+ * se fija la temperatura del día que empieza. */
 async function toca() {
   const antes = await bajar(PUBLICADO).catch(() => null);
   // Recién pasada la medianoche, siempre: la temperatura del día que empieza se calcula entonces y ya no cambia
   const edad = antes ? Date.now() - Date.parse(antes.generado) : Infinity;
   if (!antes || antes.version !== VERSION || antes.incompleta || dia(Date.parse(antes.generado)) !== dia(Date.now()) || edad >= MAXIMO) return true;
-  if (await pasadaEuropeo() > (antes.europeo ?? 0)) { console.log('Previsión de Hacinas: hay un europeo nuevo'); return true; }
+  const eu = await pasadaEuropeo();
+  if (eu && eu.pasada > (antes.europeo ?? 0)) {
+    const ha = Date.parse((await bajar(`${HRAYOS}/indice.json`).catch(() => null))?.pasada) / 1000;   // NaN si no se puede mirar
+    if (ha >= eu.pasada + 6 * 3600) { console.log('Previsión de Hacinas: hay un europeo nuevo, y su HARMONIE'); return true; }
+    if (Date.now() - eu.sale * 1000 > ESPERA) { console.log('Previsión de Hacinas: hay un europeo nuevo; el HARMONIE no llega y no se espera más'); return true; }
+    console.log('Previsión de Hacinas: hay un europeo nuevo; se espera al HARMONIE');
+    return false;
+  }
   console.log(`Previsión de Hacinas: la publicada es de ${antes.generado} y no hay un europeo nuevo; todavía no toca`);
   return false;
 }
@@ -648,7 +658,7 @@ async function main() {
   const ctx = vm.createContext({ console, window: { devicePixelRatio: 1 } });
   vm.runInContext(`${fs.readFileSync(SONDEO, 'utf8')}\n;globalThis.Sondeo = Sondeo;`, ctx);
   const S = ctx.Sondeo;
-  const europeo = await pasadaEuropeo();   // antes de bajar nada: si sale otra mientras tanto, se rehace en el pase siguiente
+  const europeo = (await pasadaEuropeo())?.pasada;   // antes de bajar nada: si sale otra mientras tanto, se rehace en el pase siguiente
   const [ar, ap] = [await horas(S, MODELOS[0]), await horas(S, MODELOS[1])], ry = await rayos();
   const nie = await niebla(ahora).catch(e => { console.log(`Niebla: ${e.message}`); return null; });
   const tc = await temperaturas(), ens = await ensemble(S), nub = await nubes(nie);
