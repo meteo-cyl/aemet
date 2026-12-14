@@ -51,8 +51,8 @@ const MAXIMO = 8 * 3600e3;    // sin noticias del europeo (o si no se puede mira
 const ESPERA = 2.5 * 3600e3;  // lo que se espera al HARMONIE desde que sale el europeo (llega ~1 h después; si falla, se repite a las 2 h)
 const META_EUROPEO = process.env.PREV_META || 'https://api.open-meteo.com/data/ecmwf_ifs025/static/meta.json';
 const AGUANTA = 9 * 3600e3;   // si falta la temperatura de un modelo, se deja la publicada mientras no pase de 9 h
-const VERSION = 21;        // subirla cuando cambie el cálculo: así se rehace en el siguiente pase, sin esperar a un europeo nuevo
-const VERSION_TEMP = 13;   // la primera VERSION con el cálculo de temperatura de ahora: ponerla igual a VERSION solo si cambia ese cálculo
+const VERSION = 22;        // subirla cuando cambie el cálculo: así se rehace en el siguiente pase, sin esperar a un europeo nuevo
+const VERSION_TEMP = 22;   // la primera VERSION con el cálculo de temperatura de ahora: ponerla igual a VERSION solo si cambia ese cálculo
 const TZ = 'Europe/Madrid', H = 3600e3, DIAS = 4;
 const TODOS = [1000, 950, 925, 900, 850, 800, 750, 700, 650, 600, 550, 500, 450, 400, 350, 300, 250, 200, 150, 100];
 const SUPERFICIE = ['temperature_2m', 'dew_point_2m', 'relative_humidity_2m', 'precipitation', 'snowfall', 'wind_speed_10m',
@@ -144,14 +144,24 @@ async function pedir(nombre, url, prueba) {
  * Se corrige «sin pasarse», con tres cuartas partes de la tabla (CORRIGE): 1,5 y 1,0 °C; sin corregir serían 2,3 y 1,8.
  * Las nubes y el viento que eligen la corrección, también del europeo (con ellos se hizo la tabla). */
 const CORRIGE = 0.75;
+// Con nubes altas, la corrección de la mínima un poco rebajada (un 10 % con todo el cielo de cirros): lo pidió él, 14/12/2026.
+// No subirla: en 78 noches rasas con altas la mínima prevista ya se queda 1,0 °C por encima de la real sin rebajar (1,4 con un 20 %).
+const REBAJA_ALTAS = 0.1;
 const epoca = m => ([12, 1, 2].includes(m) ? 'invierno' : [3, 4, 5].includes(m) ? 'primavera' : [6, 7, 8].includes(m) ? 'verano' : 'otoño');
+// La mínima, gradual con las nubes (bajas y medias) de la noche, sin escalones: hasta el 15 % la corrección de «despejado», en
+// el 47 % la de «nubes» y desde el 80 % ninguna; entre medias, en proporción. Con escalones, un 31 % de nubes ya era «nubes» y
+// perdía casi 3 °C de golpe (14/12/2026). En 94 noches en calma con un 20-40 %, el error baja de 1,75 a 1,63 °C.
+const minimaNoche = (T, c, aire) => {
+  const d = T[`despejado|${aire}`] ?? 0, n = T[`nubes|${aire}`] ?? 0;
+  return c <= 15 ? d : c <= 47 ? d + (n - d) * (c - 15) / 32 : c < 80 ? n * (80 - c) / 33 : 0;
+};
 const cielo = c => (c < 25 ? 'despejado' : c >= 70 ? 'cubierto' : 'nubes');
 async function temperaturas() {
   const base = { latitude: LAT, longitude: LON, timeformat: 'unixtime' };
   // Repuesto (lo pidió él, 13/12/2026): si falla el europeo de 25 km, el de 9 km
   const europeo = (id, prueba) => pedir(id, `https://api.open-meteo.com/v1/forecast?${new URLSearchParams({ ...base, models: id,
     // Desde las 0 h de ayer, para que la mínima y la máxima de hoy sean las del día entero
-    hourly: 'temperature_2m,cloud_cover,wind_speed_10m,wind_direction_10m,pressure_msl', forecast_days: 4, past_days: 1 })}`, prueba);
+    hourly: 'temperature_2m,cloud_cover,cloud_cover_low,cloud_cover_mid,cloud_cover_high,wind_speed_10m,wind_direction_10m,pressure_msl', forecast_days: 4, past_days: 1 })}`, prueba);
   const ifs = await europeo('ecmwf_ifs025', 'PREV_IFS') || await europeo('ecmwf_ifs', 'PREV_IFS9');
   const crudo = {}, tipo = {};
   const viento = {}, presion = {};   // viento medio (no racha) a 10 m, {t: {v, dir}}, y presión al nivel del mar (hPa)
@@ -162,9 +172,14 @@ async function temperaturas() {
     if (v !== null) crudo[t] = { t: v, modelo: 'ecmwf' };
     const d = dia(t * 1000), hr = horaDe(t * 1000), per = hr <= 8 ? 'noche' : hr >= 11 && hr <= 17 ? 'dia' : null;
     if (!per || ifs.hourly.cloud_cover[i] === null) return;
-    const x = (tipo[d] ??= { noche: { c: [], v: [], s: [], o: [] }, dia: { c: [], v: [], s: [], o: [] } })[per];
+    const x = (tipo[d] ??= { noche: { c: [], v: [], s: [], o: [], a: [] }, dia: { c: [], v: [], s: [], o: [], a: [] } })[per];
     const w = ifs.hourly.wind_speed_10m[i] ?? 0, g = (ifs.hourly.wind_direction_10m?.[i] ?? 0) * Math.PI / 180;
-    x.c.push(ifs.hourly.cloud_cover[i]);
+    // De noche solo abrigan las bajas y las medias: con un cielo de cirros la helada sigue como si estuviera raso (el 14/12/2026
+    // daba 75 % de nubes, casi todas altas, no se corrigió y a la 1 h ya había 1,3 °C menos que la mínima prevista). En 17
+    // noches así de 2024-26, el error baja de 3,2 a 1,0 °C; en las demás, igual. La máxima sigue con las nubes totales.
+    const nb = ifs.hourly.cloud_cover_low?.[i], nm = ifs.hourly.cloud_cover_mid?.[i];
+    x.c.push(per === 'noche' && nb != null && nm != null ? 100 - (100 - nb) * (100 - nm) / 100 : ifs.hourly.cloud_cover[i]);
+    x.a.push(ifs.hourly.cloud_cover_high?.[i] ?? 0);
     x.v.push(w); x.s.push(-w * Math.cos(g)); x.o.push(-w * Math.sin(g));   // del sur y del oeste, en positivo
   });
   const media = a => a.reduce((s, x) => s + x, 0) / a.length;
@@ -174,7 +189,7 @@ async function temperaturas() {
     for (const [per, calma] of [['noche', 7], ['dia', 12]]) {
       if (!x[per].c.length) continue;
       const k = `${cielo(media(x[per].c))}|${media(x[per].v) < calma ? 'calma' : 'viento'}`;
-      if (per === 'noche') { c[per] = { tipo: k, ecmwf: CORRIGE * (CORR.ecmwf.min[ep][k] ?? 0) }; continue; }
+      if (per === 'noche') { c[per] = { tipo: k, ecmwf: CORRIGE * minimaNoche(CORR.ecmwf.min[ep], media(x.noche.c), k.split('|')[1]) * (1 - REBAJA_ALTAS * media(x.noche.a) / 100) }; continue; }
       // La máxima, gradual: baja con las nubes y con el viento, y algo más si es del sur
       const nub = media(x.dia.c) / 100, w = Math.min(media(x.dia.v), 25) / 10, s = media(x.dia.s), o = media(x.dia.o);
       const sur = s || o ? Math.max(0, s / Math.hypot(s, o)) : 0;
@@ -299,8 +314,8 @@ async function ensemble(S) {
       // Que nieve en Hacinas (caigan copos, cuajen o no): medio litro de precipitación como nieve en el día (0,3 en 6 h)
       p_nieva: prob(x => x.nieva >= (um ?? (ix.length > 8 ? 0.5 : 0.3))), nieve_p50: r1(pct(por.map(x => x.nieve), 50)), nieve_p90: r1(pct(por.map(x => x.nieve), 90)),
       // Probabilidad (% de escenarios) de pasar de cada umbral: lluvia en l/m², nieve que cuaja en Hacinas en cm
-      // (la primera, 1 l/m² o más; sigue yendo la de 5 aunque la web ya no la enseña: lo pidió él, 14/12/2026)
-      p_ll: { 1: prob(x => x.lluvia >= 1), ...Object.fromEntries([5, 10, 20].map(u => [u, prob(x => x.lluvia > u)])) },
+      // (la lluvia, «o más»: 1, 10 y 20 en la web; la de 5 ya no se enseña. Lo pidió él, 14/12/2026)
+      p_ll: Object.fromEntries([1, 5, 10, 20].map(u => [u, prob(x => x.lluvia >= u)])),
       lluvia_media: r1(por.reduce((s, x) => s + x.lluvia, 0) / n),   // la media de los 51 escenarios, el que menos da y el que más
       lluvia_min: r1(Math.min(...por.map(x => x.lluvia))), lluvia_max: r1(Math.max(...por.map(x => x.lluvia))),
       p_nv: Object.fromEntries([1, 5, 10].map(u => [u, prob(x => x.nieve > u)])),

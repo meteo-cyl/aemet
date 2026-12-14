@@ -14,6 +14,8 @@ En <carpeta>:
               timezone=Europe/Madrid, un fichero por año
   aAAAA.json  lo mismo con models=ecmwf_ifs025 y hourly=temperature_2m_previous_day1,cloud_cover_previous_day1,
               wind_speed_10m_previous_day1 (también vale una petición con más modelos: se coge la columna de ecmwf_ifs025)
+  capAAAA.json  historical-forecast-api.open-meteo.com, models=ecmwf_ifs025, hourly=cloud_cover_low,cloud_cover_mid (las capas no
+              están en la previsión de la víspera): de noche, las nubes son solo las bajas y las medias (14/12/2026)
   dirAAAA.json  lo mismo con hourly=wind_direction_10m_previous_day1,wind_speed_10m_previous_day1 (para la dirección del viento)
 Conviene rehacerla de vez en cuando (cada invierno, por ejemplo): con más días, las casillas con pocos casos mejoran."""
 import json, csv, math, sys, statistics as st
@@ -31,6 +33,11 @@ for a in ('hd2024', 'hd2025', 'hd2026'):
     h = json.load(open(f'{S}/{a}.json'))['hourly']
     for i, t in enumerate(h['time']):
         if h['temperature_2m_previous_day1'][i] is not None: temp['arome_hd'][t[:10]].append(h['temperature_2m_previous_day1'][i])
+cap = {}   # nubes bajas y medias juntas (capas que se solapan al azar), para la noche: las altas no abrigan
+for a in ('cap2024', 'cap2025', 'cap2026'):
+    h = json.load(open(f'{S}/{a}.json'))['hourly']
+    for t, b, m in zip(h['time'], h['cloud_cover_low'], h['cloud_cover_mid']):
+        if b is not None and m is not None: cap[t] = 100 - (100 - b) * (100 - m) / 100
 for a in ('a2024', 'a2025', 'a2026'):
     h = json.load(open(f'{S}/{a}.json'))['hourly']
     for i, t in enumerate(h['time']):
@@ -40,6 +47,7 @@ for a in ('a2024', 'a2025', 'a2026'):
         per = 'noche' if hr <= 8 else ('dia' if 11 <= hr <= 17 else None)
         if not per: continue
         c, w = col(h, 'cloud_cover_previous_day1')[i], col(h, 'wind_speed_10m_previous_day1')[i]
+        if per == 'noche': c = cap.get(t, c)
         if c is not None: nub[f][per].append(c)
         if w is not None: vto[f][per].append(w)
 uv = defaultdict(list)   # viento previsto de 11 a 17 h, en componentes, para la dirección media
@@ -105,7 +113,7 @@ def est(xs, g):
     e = [g(d) - d['obs'] for d in xs]
     return f"sesgo {st.mean(e):+4.1f} error {st.mean(map(abs, e)):3.1f} fallos≥3 {100*sum(abs(x) >= 3 for x in e)/len(e):3.0f}%"
 out = {'nota': 'Corrección (°C) que se suma a la mínima/máxima del modelo según época, cielo y viento previstos (nubes y viento del ECMWF IFS). '
-               'Mínima: nubes y viento de 0 a 8 h, calma < 7 km/h; despejado < 25 % de nubes, cubierto ≥ 70 %. '
+               'Mínima: nubes (solo bajas y medias) y viento de 0 a 8 h, calma < 7 km/h; despejado < 25 % de nubes, cubierto ≥ 70 %. '
                'Máxima, de 11 a 17 h: lo de la época + nubes × (0 a 1) + viento × (km/h ÷ 10, hasta 2,5) + viento_sur × lo mismo × (1 del sur, 0 del este o el oeste); en invierno se suman invierno_nubes a nubes e invierno_viento a viento; nunca menos de 0. '
                'Hecha con los datos de la estación de Hacinas y las previsiones del día antes archivadas en Open-Meteo.'}
 for mod in ('arome_hd', 'ecmwf'):
