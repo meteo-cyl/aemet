@@ -51,7 +51,7 @@ const MAXIMO = 8 * 3600e3;    // sin noticias del europeo (o si no se puede mira
 const ESPERA = 2.5 * 3600e3;  // lo que se espera al HARMONIE desde que sale el europeo (llega ~1 h después; si falla, se repite a las 2 h)
 const META_EUROPEO = process.env.PREV_META || 'https://api.open-meteo.com/data/ecmwf_ifs025/static/meta.json';
 const AGUANTA = 9 * 3600e3;   // si falta la temperatura de un modelo, se deja la publicada mientras no pase de 9 h
-const VERSION = 22;        // subirla cuando cambie el cálculo: así se rehace en el siguiente pase, sin esperar a un europeo nuevo
+const VERSION = 23;        // subirla cuando cambie el cálculo: así se rehace en el siguiente pase, sin esperar a un europeo nuevo
 const VERSION_TEMP = 22;   // la primera VERSION con el cálculo de temperatura de ahora: ponerla igual a VERSION solo si cambia ese cálculo
 const TZ = 'Europe/Madrid', H = 3600e3, DIAS = 4;
 const TODOS = [1000, 950, 925, 900, 850, 800, 750, 700, 650, 600, 550, 500, 450, 400, 350, 300, 250, 200, 150, 100];
@@ -346,6 +346,13 @@ async function ensemble(S) {
     return out;
   };
   resumir.inicio = inicio;
+  // Los 51 escenarios, para la gráfica de la web: la precipitación acumulada (l/m²) hora a hora en las horas ts; acaba en
+  // el total con el que se calculan los porcentajes, la media, el mínimo y el máximo de la tabla
+  resumir.acumulada = ts => {
+    const ix = ts.map(t => pos.get(t));
+    if (ix.length < 2 || ix.some(i => i === undefined)) return null;
+    return { h: ts.map(t => horaDe(t * 1000)), ll: hora.map(hs => { let s = 0; return ix.map(i => Math.round((s += hs[i].pr) * 100) / 100); }) };
+  };
   // Una hora: la racha mediana de los escenarios y su dirección (para el tercer día, hora a hora)
   resumir.racha = t => {
     const i = pos.get(t);
@@ -765,6 +772,7 @@ async function main() {
         return hr - Math.min(...f.map(h => h.hr)) >= 2 ? { hora: hr, nieve: ini.nieve } : null;
       };
       return { fecha: D.fecha, desde: Math.min(...hs.map(h => h.hr)), ...r, temp,
+        ...(r.ens?.lluvia_max >= 0.1 ? { esc: ens.acumulada(hs.map(h => h.ts)) } : {}),   // solo si algún escenario da algo
         cielo: cieloDelDia(D, nub, r.ens, tor(r), r.viento), empieza: empieza(hs), ambiente: ambiente(hs, nub),
         // El cielo por la mañana (8 a 14 h) y por la tarde (14 a 20 h), para la cabecera de la tabla; hoy, solo lo que
         // queda (si quedan 2 horas o más de esa mitad)
