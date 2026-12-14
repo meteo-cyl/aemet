@@ -24,8 +24,8 @@
  *   tormenta  1 TSTM, 2 MRGL, 3 SLGT o más (sondeo.js); los rayos previstos suben al menos a 1 (desde el tramo 1 de
  *             11), 2 (desde el 3) o 3 (desde el 6). Además va «sondeo» (0-5: nada, TSTM, MRGL, SLGT, ENH, MDT, la escala
  *             del SPC que da sondeo.js) y «rayos» (tramo 0-11 del HARMONIE), para enseñarlos por separado.
- *   nieve     con el ensemble (cm de nieve que cuaja en Hacinas): 3 si P(>5 cm) ≥ 30 % o P(>10 cm) ≥ 10 %; 2 si
- *             P(>1 cm) ≥ 30 % o P(>5 cm) ≥ 10 %; 1 si P(>1 cm) ≥ 10 % o el 10 % de escenarios dan algo que cuaja. Sin ensemble, con el determinista: 1 si precipita con la cota eficiente a menos de
+ *   nieve     con el ensemble (cm de nieve nueva que cuaja en Hacinas, con S.nieveEnSuelo del visor): 3 si P(≥5 cm) ≥ 30 %
+ *             o P(≥10 cm) ≥ 10 %; 2 si P(≥1 cm) ≥ 30 % o P(≥5 cm) ≥ 10 %; 1 si P(≥1 cm) ≥ 10 % o el 10 % de escenarios dan algo que cuaja. Sin ensemble, con el determinista: 1 si precipita con la cota eficiente a menos de
  *             300 m sobre Hacinas o cae algo de nieve; 2 desde 1 cm; 3 desde 5 cm
  *   helada    1 mínima de 0 °C o menos, 2 de −3 °C o menos, 3 de −6 °C o menos
  *   rachas    1 desde 50 km/h, 2 desde 70, 3 desde 90 (la racha normal del ensemble; la alta, un nivel menos)
@@ -51,7 +51,7 @@ const MAXIMO = 8 * 3600e3;    // sin noticias del europeo (o si no se puede mira
 const ESPERA = 2.5 * 3600e3;  // lo que se espera al HARMONIE desde que sale el europeo (llega ~1 h después; si falla, se repite a las 2 h)
 const META_EUROPEO = process.env.PREV_META || 'https://api.open-meteo.com/data/ecmwf_ifs025/static/meta.json';
 const AGUANTA = 9 * 3600e3;   // si falta la temperatura de un modelo, se deja la publicada mientras no pase de 9 h
-const VERSION = 23;        // subirla cuando cambie el cálculo: así se rehace en el siguiente pase, sin esperar a un europeo nuevo
+const VERSION = 24;        // subirla cuando cambie el cálculo: así se rehace en el siguiente pase, sin esperar a un europeo nuevo
 const VERSION_TEMP = 22;   // la primera VERSION con el cálculo de temperatura de ahora: ponerla igual a VERSION solo si cambia ese cálculo
 const TZ = 'Europe/Madrid', H = 3600e3, DIAS = 4;
 const TODOS = [1000, 950, 925, 900, 850, 800, 750, 700, 650, 600, 550, 500, 450, 400, 350, 300, 250, 200, 150, 100];
@@ -214,9 +214,24 @@ async function temperaturas() {
   return { h: out, clase, viento, presion };
 }
 
+/* La nieve que ya hay en el suelo a la hora t0 (s): el mismo cálculo con lo que ha dado el europeo los 10 días de antes.
+ * {swe (mm de agua), cm} o null si no hay datos (entonces se empieza sin nieve). */
+async function nieveDeAntes(S, t0) {
+  const d = await pedir('ECMWF, nieve de antes', `https://api.open-meteo.com/v1/forecast?${new URLSearchParams({ latitude: LAT, longitude: LON, models: 'ecmwf_ifs',
+    hourly: 'temperature_2m,dew_point_2m,surface_pressure,precipitation,snowfall', past_days: 10, forecast_days: 1, timeformat: 'unixtime' })}`, 'PREV_NIEVE');
+  if (!d) return null;
+  const h = d.hourly, ix = h.time.map((_, i) => i).filter(i => h.time[i] < t0), de = k => ix.map(i => h[k][i]);
+  const t = de('temperature_2m'), td = de('dew_point_2m'), ps = de('surface_pressure'), sn = de('snowfall');
+  const tw = t.map((x, i) => (sn[i] > 0 && x !== null && td[i] !== null && ps[i] !== null ? S.bulboHumedo(x, Math.min(td[i], x), ps[i]) : null));
+  const { fin } = S.nieveEnSuelo(de('time'), t, sn, de('precipitation'), { tw });
+  console.log(`Nieve en el suelo al empezar: ${fin.cm.toFixed(1)} cm`);
+  return fin;
+}
+
 /* Ensemble del ECMWF (51 escenarios), para lluvia, nieve y rachas. Devuelve resumir(horas): con esas horas (s),
  * cuántos escenarios dan lluvia, nieve que cuaja en Hacinas (con la cota eficiente de cada escenario) y rachas; o null. */
 async function ensemble(S) {
+  if (!S.nieveEnSuelo) throw new Error('al js/sondeo.js del visor le falta nieveEnSuelo: hay que publicar antes el visor');
   const vars = ['temperature_2m', 'dew_point_2m', 'precipitation', 'snowfall', 'wind_gusts_10m', 'wind_direction_10m', 'surface_pressure',
     ...ENS_NIV.flatMap(p => [`temperature_${p}hPa`, `relative_humidity_${p}hPa`, `geopotential_height_${p}hPa`])];
   const d = await pedir('ECMWF ENS', `https://ensemble-api.open-meteo.com/v1/ensemble?${new URLSearchParams({ latitude: LAT, longitude: LON,
@@ -225,6 +240,7 @@ async function ensemble(S) {
   const h = d.hourly, elev = d.elevation;
   const suf = ['', ...Array.from({ length: 50 }, (_, i) => `_member${String(i + 1).padStart(2, '0')}`)].filter(m => h[`precipitation${m}`]);
   const v = (k, m, i) => (h[k + m] ? h[k + m][i] : null);
+  const previa = await nieveDeAntes(S, h.time[0]);   // la que ya hay en el suelo al empezar
   // Las dos cotas (js/sondeo.js): la de nieve (caen copos: termómetro húmedo +1 °C) y la eficiente (cuaja: +0,5 °C)
   const cotaEf = (m, i) => {
     const ps = v('surface_pressure', m, i), t2 = v('temperature_2m', m, i), td2 = v('dew_point_2m', m, i);
@@ -268,18 +284,27 @@ async function ensemble(S) {
     }
     return { iso, inv, calida };
   };
-  // Hora a hora y escenario a escenario: lluvia, nieve, lo que cae como nieve que cuaja en Hacinas, racha, cota
+  // Hora a hora y escenario a escenario: lluvia, nieve, lo que cuaja en Hacinas, racha, cota. Lo que cuaja va poco a poco
+  // con el termómetro húmedo, la temperatura, la intensidad y si es de día (S.parteCuaja, del visor), sin cortes: con +0,8 °C
+  // una nevada fuerte deja nieve (lo pidió él, 14/12/2026; antes, con más de +0,5 °C no contaba nada)
   const pos = new Map(h.time.map((t, i) => [t, i]));
   const hora = suf.map(m => h.time.map((t, i) => {
     const pr = v('precipitation', m, i) ?? 0, cs = pr >= 0.1 ? cotaEf(m, i) : null, cota = cs ? cs.ef : null;
-    const cuaja = cota !== null && cota <= ALTITUD;                    // a esa hora la nieve cuaja en Hacinas
-    const nieva = cuaja || (cs !== null && cs.nv !== null && cs.nv <= ALTITUD);   // caen copos, cuajen o no
-    return { pr, sn: v('snowfall', m, i) ?? 0, cuaja: cuaja ? pr : 0, nieva: nieva ? pr : 0, ncuaja: cuaja ? v('snowfall', m, i) ?? 0 : 0,
+    const sn = v('snowfall', m, i) ?? 0, t2 = v('temperature_2m', m, i), td2 = v('dew_point_2m', m, i), ps = v('surface_pressure', m, i);
+    const tw = sn > 0 && t2 !== null ? (td2 === null || ps === null ? t2 : S.bulboHumedo(t2, Math.min(td2, t2), ps)) : null;
+    const agua = sn / 0.7;                                             // mm que caen como nieve (Open-Meteo: 0,7 cm por mm)
+    const copos = cs !== null && cs.nv !== null && cs.nv <= ALTITUD;   // caen copos, cuajen o no
+    return { pr, sn, t: t2, tw, cuaja: tw === null ? 0 : agua * S.parteCuaja(tw, t2, agua, t - 1800), nieva: copos ? pr : tw !== null && tw < 2 ? Math.min(pr, agua) : 0,
       racha: v('wind_gusts_10m', m, i) ?? 0, dir: v('wind_direction_10m', m, i), cota,
       ...(z => ({ iso: z ? z.iso : null, inv: z ? z.inv : null,
         // Lluvia engelante: precipitación con el suelo bajo cero y una capa de más de +1 °C por encima
         eng: !!(z && z.inv !== null && z.calida !== null && z.calida > 1 && pr >= 0.1) }))(iso0(m, i)) };
   }));
+  // La nieve en el suelo (cm), hora a hora, en las horas ix de un escenario: desde cero o, con inicio, desde la que hay
+  const suelo = (hs, ix, inicio = null) => S.nieveEnSuelo(ix.map(i => h.time[i]), ix.map(i => hs[i].t), ix.map(i => hs[i].sn), ix.map(i => hs[i].pr),
+    { tw: ix.map(i => hs[i].tw), inicio });
+  const todas = h.time.map((_, i) => i);
+  hora.forEach(hs => suelo(hs, todas, previa).forEach((cm, i) => { hs[i].suelo = cm; }));
   const pct = (a, p) => { const s = [...a].sort((x, y) => x - y); return s[Math.min(s.length - 1, Math.floor(p / 100 * s.length))]; };
   console.log(`ECMWF ENS: ${suf.length} escenarios`);
   // A qué hora empieza a llover o nevar en un periodo: la primera hora en que lo hace el 40 % de los escenarios o más
@@ -293,6 +318,7 @@ async function ensemble(S) {
     }
     return null;
   };
+  const hay = x => x.some(y => y.sn > 0);
   // um: umbral de lluvia y nieve (mm) para «que llueva» o «que nieve»; sin él, 1 mm en el día y medio en 6 h
   const resumir = function (ts, um = null) {
     const ix = ts.map(t => pos.get(t)).filter(i => i !== undefined);
@@ -300,7 +326,9 @@ async function ensemble(S) {
     const por = hora.map(hs => {
       const x = ix.map(i => hs[i]), cotas = x.map(y => y.cota).filter(c => c !== null);
       const fuerte = x.reduce((a, y) => (y.racha > a.racha ? y : a), x[0]);   // la hora de su racha más fuerte
-      return { dir: fuerte.dir, nieva: x.reduce((s, y) => s + y.nieva, 0), lluvia: x.reduce((s, y) => s + y.pr, 0), nieve: x.reduce((s, y) => s + y.ncuaja, 0), cuaja: x.reduce((s, y) => s + y.cuaja, 0),
+      return { dir: fuerte.dir, nieva: x.reduce((s, y) => s + y.nieva, 0), lluvia: x.reduce((s, y) => s + y.pr, 0), nieve: hay(x) ? Math.max(...suelo(hs, ix).map(c => c ?? 0)) : 0,   // la nueva que cuaja: lo más que llega a haber, empezando sin nada
+        suelo: Math.max(...x.map(y => y.suelo ?? 0)),   // y con la que ya hubiera de antes
+        cuaja: x.reduce((s, y) => s + y.cuaja, 0),
         racha: Math.max(...x.map(y => y.racha)), cota: cotas.length ? Math.min(...cotas) : null,
         iso: (is => (is.length ? Math.min(...is) : null))(x.map(y => y.iso).filter(c => c !== null)),
         inv: (is => (is.length ? Math.max(...is) : null))(x.map(y => y.inv).filter(c => c !== null)),   // hasta dónde llega, lo más
@@ -311,14 +339,16 @@ async function ensemble(S) {
     const out = {
       p_lluvia: prob(x => x.lluvia >= umbral), lluvia_p50: r1(pct(por.map(x => x.lluvia), 50)), lluvia_p90: r1(pct(por.map(x => x.lluvia), 90)),
       p_cuaja: prob(x => x.cuaja >= umbral),
-      // Que nieve en Hacinas (caigan copos, cuajen o no): medio litro de precipitación como nieve en el día (0,3 en 6 h)
-      p_nieva: prob(x => x.nieva >= (um ?? (ix.length > 8 ? 0.5 : 0.3))), nieve_p50: r1(pct(por.map(x => x.nieve), 50)), nieve_p90: r1(pct(por.map(x => x.nieve), 90)),
-      // Probabilidad (% de escenarios) de pasar de cada umbral: lluvia en l/m², nieve que cuaja en Hacinas en cm
-      // (la lluvia, «o más»: 1, 10 y 20 en la web; la de 5 ya no se enseña. Lo pidió él, 14/12/2026)
+      // Que nieve en Hacinas (caigan copos, cuajen o no): con 0,2 litros como nieve ya se ve nevar (antes, medio en el día)
+      p_nieva: prob(x => x.nieva >= (um ?? 0.2)), nieve_p50: r1(pct(por.map(x => x.nieve), 50)), nieve_p90: r1(pct(por.map(x => x.nieve), 90)),
+      // Probabilidad (% de escenarios) de llegar a cada umbral: lluvia en l/m², nieve nueva que cuaja en Hacinas en cm
+      // (las dos, «o más»; la lluvia, 1, 10 y 20 en la web; la de 5 ya no se enseña. Lo pidió él, 14/12/2026)
       p_ll: Object.fromEntries([1, 5, 10, 20].map(u => [u, prob(x => x.lluvia >= u)])),
       lluvia_media: r1(por.reduce((s, x) => s + x.lluvia, 0) / n),   // la media de los 51 escenarios, el que menos da y el que más
       lluvia_min: r1(Math.min(...por.map(x => x.lluvia))), lluvia_max: r1(Math.max(...por.map(x => x.lluvia))),
-      p_nv: Object.fromEntries([1, 5, 10].map(u => [u, prob(x => x.nieve > u)])),
+      p_nv: Object.fromEntries([1, 5, 10].map(u => [u, prob(x => x.nieve >= u)])),
+      // Nieve en el suelo (cm), lo más de ese rato, con la que ya hubiera: la media de los escenarios, el que menos y el que más
+      suelo_media: r1(por.reduce((s, x) => s + x.suelo, 0) / n), suelo_min: r1(Math.min(...por.map(x => x.suelo))), suelo_max: r1(Math.max(...por.map(x => x.suelo))),
       // Cota donde cuaja (la más baja de cada escenario en ese rato, solo de los que dan precipitación): la mediana
       // (cota, para la nieve del día), la media de los escenarios, la del más optimista (la más baja) y la del menos
       // optimista (la más alta), y cuántos escenarios de cuántos dan precipitación (con los que se calcula)
@@ -346,12 +376,17 @@ async function ensemble(S) {
     return out;
   };
   resumir.inicio = inicio;
-  // Los 51 escenarios, para la gráfica de la web: la precipitación acumulada (l/m²) hora a hora en las horas ts; acaba en
-  // el total con el que se calculan los porcentajes, la media, el mínimo y el máximo de la tabla
-  resumir.acumulada = ts => {
+  // Los 51 escenarios, para las gráficas de la web, hora a hora en las horas ts. ll: la precipitación acumulada (l/m²),
+  // que acaba en el total con el que se calculan los porcentajes, la media, el mínimo y el máximo de la tabla. nv: el
+  // espesor de nieve en el suelo (cm), con la que ya hubiera; lo más alto de cada escenario es lo de la tabla. Cada una,
+  // solo si algún escenario da algo (nv, medio centímetro: lo mismo que pide la tabla)
+  resumir.escenarios = ts => {
     const ix = ts.map(t => pos.get(t));
     if (ix.length < 2 || ix.some(i => i === undefined)) return null;
-    return { h: ts.map(t => horaDe(t * 1000)), ll: hora.map(hs => { let s = 0; return ix.map(i => Math.round((s += hs[i].pr) * 100) / 100); }) };
+    const ll = hora.map(hs => { let s = 0; return ix.map(i => Math.round((s += hs[i].pr) * 100) / 100); });
+    const nv = hora.map(hs => ix.map(i => hs[i].suelo ?? 0)), da = (m, u) => m.some(x => x.some(y => y >= u));
+    if (!da(ll, 0.1) && !da(nv, 0.5)) return null;
+    return { h: ts.map(t => horaDe(t * 1000)), ...(da(ll, 0.1) ? { ll } : {}), ...(da(nv, 0.5) ? { nv } : {}) };
   };
   // Una hora: la racha mediana de los escenarios y su dirección (para el tercer día, hora a hora)
   resumir.racha = t => {
@@ -558,8 +593,12 @@ async function niebla(ahora) {
   }).filter(Boolean);
 }
 
+/* El texto de una parte del día, sin lo de cuajar si el día entero ya dice que cuaja o podría (o siempre, con todo): que no
+ * salga «Nevada» en el día y «no se espera que cuaje» por la mañana. */
+const sinCuajar = (ci, e, todo = false) => (ci && (todo || (e?.p_nv?.[1] ?? 0) >= 20) ? { ...ci, txt: ci.txt.replace(/, (no se espera que cuaje|podría cuajar)/, '') } : ci);
+
 /* El cielo de un día (o de lo que queda de él): icono y texto. De día (8 a 19 h) si quedan horas; si no, lo que queda.
- * Manda, por este orden: tormenta probable, nieve (la mitad de escenarios pasa de 1 cm), lluvia (60 % de escenarios
+ * Manda, por este orden: tormenta probable, nieve (la mitad de escenarios con 1 cm o más, o que nieve aunque no cuaje), lluvia (60 % de escenarios
  * con 1 mm o más; del 30 %, «posible lluvia»), niebla (la mitad de las horas) y, si no, las nubes. */
 // nocheF: para una franja de 6 h (no un día): true la madrugada y la noche (iconos de luna), false la mañana y la tarde
 function cieloDelDia(D, nub, ens, tormenta, viento, nocheF) {   // tormenta: 0 no se esperan, 1 posibles, 2 probables; viento: nivel 0-3
@@ -588,11 +627,14 @@ function cieloDelDia(D, nub, ens, tormenta, viento, nocheF) {   // tormenta: 0 n
   if (nv[1] >= 50) return c('nieve', 'Nieve', false);
   // Posibles (el sondeo o los rayos, no los dos): manda sobre la lluvia y el sol; el tercer día solo puede ser esto
   if (tormenta === 1) return c(noche ? 'tormenta' : 'tormenta_posible', 'Posibles tormentas', false);
-  // Nieve, poco probable que cuaje (siempre en probabilidades): es probable que nieve (50 %) y poco que cuaje más de 1 cm (menos del 20 %)
-  if (e.p_nieva >= 50 && (nv[1] ?? 0) < 20) return c('aguanieve', 'Nieve, poco probable que cuaje', false);
+  // Si es probable que nieve (50 %) siempre se dice, cuaje o no: que nadie vea nevar habiendo leído «Lluvia» (lo pidió él,
+  // 14/12/2026). Con menos del 20 % de que cuaje 1 cm, «no se espera que cuaje». Ojo: p_lluvia es toda la precipitación.
+  if (e.p_nieva >= 50) return nv[1] >= 20 ? c('nieve', 'Nieve, podría cuajar', false) : c('aguanieve', 'Nieve, no se espera que cuaje', false);
+  const algoNieve = e.p_nieva >= 20 || nv[1] >= 20;
+  if (algoNieve && e.p_lluvia >= 60) return c('aguanieve', (ll[10] >= 50 ? 'Lluvia abundante' : 'Lluvia') + ' y posible nieve', false);
   if (ll[10] >= 50) return c('lluvia_fuerte', 'Lluvia abundante', false);
   if (e.p_lluvia >= 60) return c('lluvia', 'Lluvia', false);
-  if (nv[1] >= 20) return c('nieve_posible', 'Posible nieve', false);
+  if (algoNieve) return c('nieve_posible', e.p_lluvia >= 30 && e.p_nieva < e.p_lluvia ? 'Posible lluvia o nieve' : 'Posible nieve', false);
   if (pocas) return null;
   if (e.p_lluvia >= 30) return c(noche ? 'nube' : 'chubasco', 'Posible lluvia');
   // El día entero, solo si es casi todo niebla: con la mañana de niebla y la tarde de sol, va en «nieblas por la mañana»
@@ -772,20 +814,20 @@ async function main() {
         return hr - Math.min(...f.map(h => h.hr)) >= 2 ? { hora: hr, nieve: ini.nieve } : null;
       };
       return { fecha: D.fecha, desde: Math.min(...hs.map(h => h.hr)), ...r, temp,
-        ...(r.ens?.lluvia_max >= 0.1 ? { esc: ens.acumulada(hs.map(h => h.ts)) } : {}),   // solo si algún escenario da algo
+        ...(r.ens ? (e => (e ? { esc: e } : {}))(ens.escenarios(hs.map(h => h.ts))) : {}),
         cielo: cieloDelDia(D, nub, r.ens, tor(r), r.viento), empieza: empieza(hs), ambiente: ambiente(hs, nub),
         // El cielo por la mañana (8 a 14 h) y por la tarde (14 a 20 h), para la cabecera de la tabla; hoy, solo lo que
         // queda (si quedan 2 horas o más de esa mitad)
         mitades: [[8, 14, 'Mañana'], [14, 20, 'Tarde']].map(([de, a, nombre]) => {
           const f = hs.filter(h => h.hr >= de && h.hr < a);
           if (f.length < 2) return null;
-          const rf = conEnsemble(resumen(f), e(f)), ci = cieloDelDia({ franjas: [f] }, nub, rf.ens, tor(rf), rf.viento, false);
+          const rf = conEnsemble(resumen(f), e(f)), ci = sinCuajar(cieloDelDia({ franjas: [f] }, nub, rf.ens, tor(rf), rf.viento, false), r.ens);
           return ci ? { de, a, nombre, ...ci, txt: ci.txt.replace(/, (posibles )?nieblas por la mañana/, de === 8 ? ', $1nieblas' : '') } : null;
         }).filter(Boolean),
         franjas: D.franjas.map((f, k) => {
           const rf = conEnsemble(resumen(f), e(f));
           return { de: k * 6, a: k * 6 + 6, ...rf,
-            cielo: f.length ? cieloDelDia({ franjas: [f] }, nub, rf.ens, tor(rf), rf.viento, k === 0 || k === 3) : null,
+            cielo: f.length ? sinCuajar(cieloDelDia({ franjas: [f] }, nub, rf.ens, tor(rf), rf.viento, k === 0 || k === 3), r.ens) : null,
             empieza: empieza(f) };
         }) };
     }),
@@ -805,7 +847,7 @@ async function main() {
       return [...grupos.entries()].map(([k, f]) => {
         const e = ens ? ens(f.map(h => h.ts), 0.2) : null;
         const rf = conEnsemble(resumen(f), e);
-        const ci = cieloDelDia({ franjas: [f] }, nub, rf.ens, (rf.sondeo >= 1 ? 1 : 0) + (rf.rayos > 0 ? 1 : 0), rf.viento, k * 3 + 1.5 < 8 || k * 3 + 1.5 >= 19);
+        const ci = sinCuajar(cieloDelDia({ franjas: [f] }, nub, rf.ens, (rf.sondeo >= 1 ? 1 : 0) + (rf.rayos > 0 ? 1 : 0), rf.viento, k * 3 + 1.5 < 8 || k * 3 + 1.5 >= 19), null, true);   // su % de cuajar va aparte
         return { t: Math.min(...f.map(h => h.ts)), de: k * 3, icono: ci ? ci.icono : null, txt: ci ? ci.txt : null,
           ...(e ? { p_lluvia: e.p_lluvia, p_nieva: e.p_nieva, p_cuaja: e.p_cuaja, ll50: e.lluvia_p50, ll90: e.lluvia_p90,
             iso_media: e.iso_media, iso_min: e.iso_min, iso_max: e.iso_max, iso_n: e.iso_n, inv_n: e.inv_n, inv_media: e.inv_media, eng_n: e.eng_n } : {}) };
