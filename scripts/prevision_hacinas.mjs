@@ -51,7 +51,7 @@ const MAXIMO = 8 * 3600e3;    // sin noticias del europeo (o si no se puede mira
 const ESPERA = 2.5 * 3600e3;  // lo que se espera al HARMONIE desde que sale el europeo (llega ~1 h después; si falla, se repite a las 2 h)
 const META_EUROPEO = process.env.PREV_META || 'https://api.open-meteo.com/data/ecmwf_ifs025/static/meta.json';
 const AGUANTA = 9 * 3600e3;   // si falta la temperatura de un modelo, se deja la publicada mientras no pase de 9 h
-const VERSION = 24;        // subirla cuando cambie el cálculo: así se rehace en el siguiente pase, sin esperar a un europeo nuevo
+const VERSION = 25;        // subirla cuando cambie el cálculo: así se rehace en el siguiente pase, sin esperar a un europeo nuevo
 const VERSION_TEMP = 22;   // la primera VERSION con el cálculo de temperatura de ahora: ponerla igual a VERSION solo si cambia ese cálculo
 const TZ = 'Europe/Madrid', H = 3600e3, DIAS = 4;
 const TODOS = [1000, 950, 925, 900, 850, 800, 750, 700, 650, 600, 550, 500, 450, 400, 350, 300, 250, 200, 150, 100];
@@ -555,6 +555,9 @@ function maximaConNiebla(nie, h) {
     console.log(`Máxima con niebla del ${fecha}: de ${antes} (europeo) a ${Math.max(...ts.map(t => h[t].t))}`);
   }
 }
+// Desde qué % de escenarios se quita la niebla del día: donde la tabla ya dice «posible lluvia» o «posible nieve»
+const MOJADO = { lluvia: 30, nieve: 20 }, mojados = new Set();   // mojados: las fechas a las que se les ha quitado
+const estaMojado = t => mojados.has(dia(t * 1000));
 async function niebla(ahora) {
   const S = await salidasNiebla(ahora), K = CNIEBLA, med = a => a.reduce((s, x) => s + x, 0) / a.length;
   for (const m of Object.keys(tempAlta)) {
@@ -647,7 +650,7 @@ function cieloDelDia(D, nub, ens, tormenta, viento, nocheF) {   // tormenta: 0 n
   }
   const nb = nieblaMan >= 3 ? (posible && !ts.some(t => nub[t]?.niebla === 2) ? ', posibles nieblas por la mañana' : ', nieblas por la mañana') : '';
   // Modelos divididos entre tapado y sol (duda), media parte del rato o más: lo mismo sale una cosa que la otra
-  const cerrado = ts.length > 0 && CNIEBLA.cerrado.includes(new Date(ts[0] * 1000).getUTCMonth() + 1);
+  const cerrado = ts.length > 0 && !estaMojado(ts[0]) && CNIEBLA.cerrado.includes(new Date(ts[0] * 1000).getUTCMonth() + 1);
   const dudosas = hs.filter(x => x.duda).length >= hs.length / 2;
   if (dudosas && media >= 40 && media < 80) return c(noche ? 'luna_nube' : 'sol_nube', (cerrado ? 'Nieblas y claros' : 'Nubes y claros') + nb);
   // Sin nubes bajas (fuera de las horas de niebla, que ya van en «nieblas por la mañana») el sol se ve, más o menos
@@ -748,7 +751,19 @@ async function main() {
   const europeo = (await pasadaEuropeo())?.pasada;   // antes de bajar nada: si sale otra mientras tanto, se rehace en el pase siguiente
   const [ar, ap] = [await horas(S, MODELOS[0]), await horas(S, MODELOS[1])], ry = await rayos();
   const nie = await niebla(ahora).catch(e => { console.log(`Niebla: ${e.message}`); return null; });
-  const tc = await temperaturas(), ens = await ensemble(S), nub = await nubes(nie);
+  const tc = await temperaturas(), ens = await ensemble(S);
+  // Los días con precipitación no hay niebla que valga (lo pidió él, 14/12/2026): la niebla, solo con tiempo estable (la
+  // presión ya cuenta en su porcentaje). Fuera el porcentaje de todo el día, y con él los iconos y los textos
+  if (ens) for (const x of nie || []) {
+    const t0 = Date.parse(`${x.fecha}T00:00Z`) / 1000, ts = [];
+    for (let t = t0 - 3 * 3600; t < t0 + 25 * 3600; t += 3600) if (dia(t * 1000) === x.fecha && t >= Math.floor(ahora / H) * 3600) ts.push(t);
+    const e = ts.length ? ens(ts) : null;
+    if (!e || (e.p_lluvia < MOJADO.lluvia && e.p_nieva < MOJADO.nieve)) continue;
+    console.log(`Sin niebla el ${x.fecha}: precipitación ${e.p_lluvia} %, nieve ${e.p_nieva} %`);
+    mojados.add(x.fecha);
+    Object.assign(x, { p: null, tarde: null, noche: null });
+  }
+  const nub = await nubes(nie);
   // Sin ningún europeo la temperatura saldría sin corregir (sus nubes y su viento deciden la corrección): mejor dejar la
   // publicada, si está bien y no es vieja, y probar otra vez en el pase siguiente (10 min). Si no hay otra, se publica
   // marcada (con el AROME, sin corregir) y también se repite.
