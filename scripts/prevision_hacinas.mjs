@@ -748,7 +748,7 @@ async function toca() {
   const antes = await bajar(PUBLICADO).catch(() => null);
   // Recién pasada la medianoche, siempre: la temperatura del día que empieza se calcula entonces y ya no cambia
   const edad = antes ? Date.now() - Date.parse(antes.generado) : Infinity;
-  if (!antes || antes.version !== VERSION || antes.incompleta || dia(Date.parse(antes.generado)) !== dia(Date.now()) || edad >= MAXIMO) return true;
+  if (!antes || antes.version !== VERSION || antes.incompleta || antes.corta || !(antes.dias?.length >= 3) || dia(Date.parse(antes.generado)) !== dia(Date.now()) || edad >= MAXIMO) return true;
   const eu = await pasadaEuropeo();
   if (eu && eu.pasada > (antes.europeo ?? 0)) {
     const ha = Date.parse((await bajar(`${HRAYOS}/indice.json`).catch(() => null))?.pasada) / 1000;   // NaN si no se puede mirar
@@ -820,6 +820,9 @@ async function main() {
     correccion: { desde: CORR.desde, hasta: CORR.hasta },
     version: VERSION,
     ...(incompleta ? { incompleta: true } : {}),   // se rehace en el pase siguiente
+    // Sin el ARPEGE (o sin el AROME) falta algún día: el 15/12/2026 falló su descarga y la web se quedó con hoy y mañana hasta
+    // el europeo siguiente. Así se repite en el pase siguiente (10 min); la temperatura de hoy sigue fija como siempre.
+    ...(!Object.keys(ap).length || !Object.keys(ar).length ? { corta: true } : {}),
     niebla: nie || [],   // hoy, mañana y pasado mañana: [{fecha, p (por la mañana, %), tarde, noche}]
     dias: [...dias.values()].slice(0, DIAS).map(D => {
       const hs = D.franjas.flat();
