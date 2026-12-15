@@ -51,7 +51,7 @@ const MAXIMO = 8 * 3600e3;    // sin noticias del europeo (o si no se puede mira
 const ESPERA = 2.5 * 3600e3;  // lo que se espera al HARMONIE desde que sale el europeo (llega ~1 h después; si falla, se repite a las 2 h)
 const META_EUROPEO = process.env.PREV_META || 'https://api.open-meteo.com/data/ecmwf_ifs025/static/meta.json';
 const AGUANTA = 9 * 3600e3;   // si falta la temperatura de un modelo, se deja la publicada mientras no pase de 9 h
-const VERSION = 27;        // subirla cuando cambie el cálculo: así se rehace en el siguiente pase, sin esperar a un europeo nuevo
+const VERSION = 28;        // subirla cuando cambie el cálculo: así se rehace en el siguiente pase, sin esperar a un europeo nuevo
 const VERSION_TEMP = 22;   // la primera VERSION con el cálculo de temperatura de ahora: ponerla igual a VERSION solo si cambia ese cálculo
 const TZ = 'Europe/Madrid', H = 3600e3, DIAS = 4;
 const TODOS = [1000, 950, 925, 900, 850, 800, 750, 700, 650, 600, 550, 500, 450, 400, 350, 300, 250, 200, 150, 100];
@@ -302,7 +302,10 @@ async function ensemble(S) {
   // Hora a hora y escenario a escenario: lluvia, nieve, lo que cuaja en Hacinas, racha, cota. Lo que cuaja va poco a poco
   // con el termómetro húmedo, la temperatura, la intensidad y si es de día (S.parteCuaja, del visor), sin cortes: con +0,8 °C
   // una nevada fuerte deja nieve (lo pidió él, 14/12/2026; antes, con más de +0,5 °C no contaba nada)
-  const pos = new Map(h.time.map((t, i) => [t, i]));
+  // Cada hora t (en punto) es lo que pasa de t a t + 1 h: el dato de Open-Meteo de las t + 1 h, porque la lluvia, la nieve y la
+  // racha de cada dato son las de la hora anterior. Antes se cogía el de las t y el día contaba desde las 23 h de la víspera:
+  // el jueves 17/12/2026 empezaba con la lluvia del miércoles de 23 a 24 h (lo vio él, 15/12/2026)
+  const pos = new Map(h.time.map((t, i) => [t - 3600, i]));
   const hora = suf.map(m => h.time.map((t, i) => {
     const pr = v('precipitation', m, i) ?? 0, cs = pr >= 0.1 ? cotaEf(m, i) : null, cota = cs ? cs.ef : null;
     const sn = v('snowfall', m, i) ?? 0, t2 = v('temperature_2m', m, i), td2 = v('dew_point_2m', m, i), ps = v('surface_pressure', m, i);
@@ -395,16 +398,19 @@ async function ensemble(S) {
   // que acaba en el total con el que se calculan los porcentajes, la media, el mínimo y el máximo de la tabla. nv: el
   // espesor de nieve en el suelo (cm), con la que ya hubiera; lo más alto de cada escenario es lo de la tabla. Cada una,
   // solo si algún escenario da algo (nv, medio centímetro: lo mismo que pide la tabla). det: lo mismo con la determinista
+  // Un punto en cada hora en punto, de la primera a la siguiente de la última (de 0 a 24 h en un día entero): en el primero
+  // todavía no ha llovido nada y la nieve es la que ya había
   resumir.escenarios = ts => {
-    const ix = ts.map(t => pos.get(t));
+    const ix = ts.map(t => pos.get(t)), i0 = pos.get(ts[0] - 3600) ?? ix[0];
     if (ix.length < 2 || ix.some(i => i === undefined)) return null;
-    const ll = hora.map(hs => { let s = 0; return ix.map(i => Math.round((s += hs[i].pr) * 100) / 100); });
-    const nv = hora.map(hs => ix.map(i => hs[i].suelo ?? 0)), da = (m, u) => m.some(x => x.some(y => y >= u));
+    const r2 = v => Math.round(v * 100) / 100;
+    const ll = hora.map(hs => { let s = 0; return [0, ...ix.map(i => r2(s += hs[i].pr))]; });
+    const nv = hora.map(hs => [hs[i0].suelo ?? 0, ...ix.map(i => hs[i].suelo ?? 0)]), da = (m, u) => m.some(x => x.some(y => y >= u));
     if (!da(ll, 0.1) && !da(nv, 0.5)) return null;
-    const x = hres ? ts.map(t => hres.get(t)) : [], entera = k => x.length > 0 && x.every(y => y && y[k] !== null);
+    const x = hres ? ts.map(t => hres.get(t + 3600)) : [], x0 = hres?.get(ts[0]) ?? x[0], entera = k => x.length > 0 && [x0, ...x].every(y => y && y[k] !== null);
     let s = 0;
-    const det = { ...(da(ll, 0.1) && entera('pr') ? { ll: x.map(y => Math.round((s += y.pr) * 100) / 100) } : {}), ...(da(nv, 0.5) && entera('suelo') ? { nv: x.map(y => y.suelo) } : {}) };
-    return { h: ts.map(t => horaDe(t * 1000)), ...(da(ll, 0.1) ? { ll } : {}), ...(da(nv, 0.5) ? { nv } : {}), ...(det.ll || det.nv ? { det } : {}) };
+    const det = { ...(da(ll, 0.1) && entera('pr') ? { ll: [0, ...x.map(y => r2(s += y.pr))] } : {}), ...(da(nv, 0.5) && entera('suelo') ? { nv: [x0, ...x].map(y => y.suelo) } : {}) };
+    return { h: [...ts.map(t => horaDe(t * 1000)), horaDe(ts.at(-1) * 1000) + 1], ...(da(ll, 0.1) ? { ll } : {}), ...(da(nv, 0.5) ? { nv } : {}), ...(det.ll || det.nv ? { det } : {}) };
   };
   // Una hora: la racha mediana de los escenarios y su dirección (para el tercer día, hora a hora)
   resumir.racha = t => {
