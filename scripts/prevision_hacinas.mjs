@@ -236,12 +236,21 @@ async function nieveDeAntes(S, t0) {
  * pide esa pasada concreta (pasada, en segundos, la del ensemble) a la API de pasadas sueltas de Open-Meteo. Antes iba
  * aparte con la última, que a veces era 6 h más nueva y se salía del abanico. El control del ensemble NO vale: la
  * lluvia sale igual, pero la temperatura cambia hasta 1,7 °C. Sin pasada conocida o si falla, sin línea. */
-async function determinista(S, previa, pasada) {
-  if (!pasada) return null;
-  const d = await pedir('ECMWF HRES', `https://single-runs-api.open-meteo.com/v1/forecast?${new URLSearchParams({ latitude: LAT, longitude: LON, models: 'ecmwf_ifs025',
-    run: new Date(pasada * 1000).toISOString().slice(0, 16), hourly: 'temperature_2m,dew_point_2m,surface_pressure,precipitation,snowfall', forecast_days: 4, timeformat: 'unixtime' })}`, 'PREV_DET');
+let detFallo = null;   // por qué no hay línea determinista (va al JSON publicado: el registro de GitHub no se ve sin sesión)
+async function determinista(S, previa, pasada, ultima) {
+  if (!pasada) { detFallo = 'no se sabe la pasada del ensemble'; return null; }
+  const q = { latitude: LAT, longitude: LON, models: 'ecmwf_ifs025', hourly: 'temperature_2m,dew_point_2m,surface_pressure,precipitation,snowfall', forecast_days: 4, timeformat: 'unixtime' };
+  let d = null;
+  try { d = process.env.PREV_DET ? JSON.parse(fs.readFileSync(process.env.PREV_DET, 'utf8')) : await bajar(`https://single-runs-api.open-meteo.com/v1/forecast?${new URLSearchParams({ ...q, run: new Date(pasada * 1000).toISOString().slice(0, 16) })}`); }
+  catch (e) { detFallo = `pasada suelta: ${e.message}`; console.log(`ECMWF HRES, pasada suelta: ${e.message}`); }
+  // Si esa API falla y la última determinista es justo la de los escenarios, vale la normal: es la misma pasada
+  if (!d?.hourly && ultima === pasada) {
+    try { d = await bajar(`https://api.open-meteo.com/v1/forecast?${new URLSearchParams(q)}`); detFallo = null; }
+    catch (e) { detFallo += ` · normal: ${e.message}`; }
+  }
   const h = d?.hourly;
-  if (!h?.precipitation?.some(x => x !== null)) return null;
+  if (!h?.precipitation?.some(x => x !== null)) { detFallo ??= 'sin datos'; return null; }
+  detFallo = null;
   const t = h.temperature_2m, sn = h.snowfall;
   const tw = t.map((x, i) => (sn[i] > 0 && x !== null ? (h.dew_point_2m[i] === null || h.surface_pressure[i] === null ? x : S.bulboHumedo(x, Math.min(h.dew_point_2m[i], x), h.surface_pressure[i])) : null));
   const suelo = S.nieveEnSuelo(h.time, t, sn, h.precipitation, { tw, inicio: previa });
@@ -250,7 +259,7 @@ async function determinista(S, previa, pasada) {
 
 /* Ensemble del ECMWF (51 escenarios), para lluvia, nieve y rachas. Devuelve resumir(horas): con esas horas (s),
  * cuántos escenarios dan lluvia, nieve que cuaja en Hacinas (con la cota eficiente de cada escenario) y rachas; o null. */
-async function ensemble(S, pasada) {
+async function ensemble(S, pasada, ultima) {
   if (!S.nieveEnSuelo) throw new Error('al js/sondeo.js del visor le falta nieveEnSuelo: hay que publicar antes el visor');
   const vars = ['temperature_2m', 'dew_point_2m', 'precipitation', 'snowfall', 'wind_gusts_10m', 'wind_direction_10m', 'surface_pressure',
     ...ENS_NIV.flatMap(p => [`temperature_${p}hPa`, `relative_humidity_${p}hPa`, `geopotential_height_${p}hPa`])];
@@ -261,7 +270,7 @@ async function ensemble(S, pasada) {
   const suf = ['', ...Array.from({ length: 50 }, (_, i) => `_member${String(i + 1).padStart(2, '0')}`)].filter(m => h[`precipitation${m}`]);
   const v = (k, m, i) => (h[k + m] ? h[k + m][i] : null);
   const previa = await nieveDeAntes(S, h.time[0]);   // la que ya hay en el suelo al empezar
-  const hres = await determinista(S, previa, pasada);   // la de la misma pasada que los escenarios
+  const hres = await determinista(S, previa, pasada, ultima);   // la de la misma pasada que los escenarios
   // Las dos cotas (js/sondeo.js): la de nieve (caen copos: termómetro húmedo +1 °C) y la eficiente (cuaja: +0,5 °C)
   const cotaEf = (m, i) => {
     const ps = v('surface_pressure', m, i), t2 = v('temperature_2m', m, i), td2 = v('dew_point_2m', m, i);
@@ -784,7 +793,7 @@ async function main() {
   const ensPasada = (await pasadaEuropeo(META_ENS))?.pasada;
   const [ar, ap] = [await horas(S, MODELOS[0]), await horas(S, MODELOS[1])], ry = await rayos();
   const nie = await niebla(ahora).catch(e => { console.log(`Niebla: ${e.message}`); return null; });
-  const tc = await temperaturas(), ens = await ensemble(S, ensPasada);
+  const tc = await temperaturas(), ens = await ensemble(S, ensPasada, europeo);
   // Los días con precipitación no hay niebla que valga (lo pidió él, 14/12/2026): la niebla, solo con tiempo estable (la
   // presión ya cuenta en su porcentaje). Fuera el porcentaje de todo el día, y con él los iconos y los textos
   if (ens) for (const x of nie || []) {
@@ -830,7 +839,8 @@ async function main() {
   const salida = {
     sitio: 'Hacinas', altitud: ALTITUD, generado: new Date(ahora).toISOString(), rayos: ry.pasada,
     europeo: europeo ?? antes?.europeo ?? null,   // la pasada del europeo, en segundos: con ella se sabe si toca rehacerla
-    ensemble_pasada: ensPasada ?? antes?.ensemble_pasada ?? null,   // y la del ensemble (los escenarios y su control)
+    ensemble_pasada: ensPasada ?? antes?.ensemble_pasada ?? null,   // y la del ensemble (los escenarios y su determinista)
+    ...(detFallo ? { det_fallo: detFallo } : {}),
     rayos_hasta: ry.hasta ? new Date(ry.hasta * 1000).toISOString() : null,
     fuentes: 'AROME, AROME HD y ARPEGE de Météo-France, ICON del DWD y ECMWF (IFS y ensemble) por Open-Meteo (CC BY 4.0); rayos previstos del HARMONIE-AROME, © AEMET',
     correccion: { desde: CORR.desde, hasta: CORR.hasta },
