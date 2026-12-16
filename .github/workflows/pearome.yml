@@ -30,6 +30,8 @@ concurrency:
 
 permissions:
   contents: write
+  actions: read
+  issues: write
 
 jobs:
   pearome:
@@ -119,3 +121,39 @@ jobs:
         run: |
           python3 -c "import cryptography" 2>/dev/null || python3 -m pip install -q --user --break-system-packages --only-binary=:all: "cryptography>=42"
           python3 scripts/subir_aemet.py datos/pearome
+
+      - name: Avisar si falla 3 veces seguidas
+        if: ${{ !cancelled() }}
+        uses: actions/github-script@v7
+        env:
+          FALLO: ${{ job.status == 'failure' && '1' || '' }}
+        with:
+          script: |
+            // Un correo solo si falla 3 veces seguidas: abre una issue (GitHub avisa de ella por correo) y la cierra
+            // cuando vuelve a ir bien. Los correos de GitHub de cada fallo suelto se quitan (lo pidió él, 16/12/2026)
+            const fs = require('fs'), { owner, repo } = context.repo;
+            const fallo = !!process.env.FALLO, enlace = `${context.serverUrl}/${owner}/${repo}/actions/runs/${context.runId}`;
+            const abiertas = await github.paginate(github.rest.issues.listForRepo, { owner, repo, state: 'open', per_page: 100 });
+            const cerrar = async (i) => {
+              await github.rest.issues.createComment({ owner, repo, issue_number: i.number, body: `Vuelve a funcionar: ${enlace}` });
+              await github.rest.issues.update({ owner, repo, issue_number: i.number, state: 'closed' });
+            };
+            // Aviso a la primera (la clave de AEMET caducada): mientras el fichero exista, abierta; sin él y bien, se cierra
+            const extra = process.env.AVISO_FICHERO;
+            if (extra) {
+              const t = process.env.AVISO_TITULO, ab = abiertas.find(i => i.title === t);
+              if (fs.existsSync(extra)) {
+                if (!ab) await github.rest.issues.create({ owner, repo, title: t, body: `${process.env.AVISO_TEXTO}\n\n${fs.readFileSync(extra, 'utf8')}\n\n${enlace}` });
+              } else if (!fallo && ab) await cerrar(ab);
+            }
+            const titulo = `La Action «${context.workflow}» ha fallado 3 veces seguidas`, abierta = abiertas.find(i => i.title === titulo);
+            if (!fallo) { if (abierta) await cerrar(abierta); return; }
+            if (abierta) return;   // ya avisado: un correo por racha
+            const { data: run } = await github.rest.actions.getWorkflowRun({ owner, repo, run_id: context.runId });
+            const { data } = await github.rest.actions.listWorkflowRuns({ owner, repo, workflow_id: run.workflow_id, per_page: 30 });
+            const antes = data.workflow_runs.filter(r => r.id !== run.id && r.status === 'completed' && new Date(r.created_at) < new Date(run.created_at)
+              && ['success', 'failure', 'timed_out'].includes(r.conclusion)).slice(0, 2);   // las canceladas o saltadas no cuentan
+            if (antes.length < 2 || antes.some(r => r.conclusion === 'success')) return;
+            await github.rest.issues.create({ owner, repo, title: titulo, body: [
+              'Ha fallado 3 veces seguidas.', '', `- La última: ${enlace}`, ...antes.map(r => `- ${r.html_url}`), '',
+              'Cuando vuelva a funcionar, esta issue se cerrará sola.'].join('\n') });

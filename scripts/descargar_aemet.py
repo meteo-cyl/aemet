@@ -14,8 +14,8 @@ todas, que no sale en su documentación pero funciona; trae solo la última hora
 viento actuales pasan a ser los de hace 10-20 minutos en vez de los de la última hora en punto, la lluvia de la
 última hora sale de sumar sus seis tramos y la máxima y la mínima de hoy cuentan también esos valores. La
 clave de AEMET caduca a los 3 meses: si no hay clave, no vale o AEMET no responde, se queda todo como antes
-(horario) y se deja aviso en CLAVE_MAL (el workflow lo convierte en un fallo una vez al día, para que llegue
-un correo). Lo de cada 10 minutos se va guardando (48 h, en datos/series/aemet_10min.json) y entra también en la
+(horario) y se deja aviso en CLAVE_MAL (el workflow abre con ello una issue en GitHub, que llega por
+correo). Lo de cada 10 minutos se va guardando (48 h, en datos/series/aemet_10min.json) y entra también en la
 serie de las gráficas, que así tiene un punto cada 10 minutos donde lo hay (ver serie_con_diez).
 
 Uso:  python3 scripts/descargar_aemet.py
