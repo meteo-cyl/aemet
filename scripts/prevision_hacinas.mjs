@@ -50,8 +50,10 @@ const LAT = 41.98514, LON = -3.28709, ALTITUD = 1000;   // la estación de Hacin
 const MAXIMO = 8 * 3600e3;    // sin noticias del europeo (o si no se puede mirar), se rehace igualmente: la web la quita a las 12 h
 const ESPERA = 2.5 * 3600e3;  // lo que se espera al HARMONIE desde que sale el europeo (llega ~1 h después; si falla, se repite a las 2 h)
 const META_EUROPEO = process.env.PREV_META || 'https://api.open-meteo.com/data/ecmwf_ifs025/static/meta.json';
+// El ensemble llega unas horas después que la determinista de la misma pasada: también rehace la predicción (16/12/2026)
+const META_ENS = process.env.PREV_META_ENS || 'https://ensemble-api.open-meteo.com/data/ecmwf_ifs025_ensemble/static/meta.json';
 const AGUANTA = 9 * 3600e3;   // si falta la temperatura de un modelo, se deja la publicada mientras no pase de 9 h
-const VERSION = 28;        // subirla cuando cambie el cálculo: así se rehace en el siguiente pase, sin esperar a un europeo nuevo
+const VERSION = 29;        // subirla cuando cambie el cálculo: así se rehace en el siguiente pase, sin esperar a un europeo nuevo
 const VERSION_TEMP = 22;   // la primera VERSION con el cálculo de temperatura de ahora: ponerla igual a VERSION solo si cambia ese cálculo
 const TZ = 'Europe/Madrid', H = 3600e3, DIAS = 4;
 const TODOS = [1000, 950, 925, 900, 850, 800, 750, 700, 650, 600, 550, 500, 450, 400, 350, 300, 250, 200, 150, 100];
@@ -228,13 +230,13 @@ async function nieveDeAntes(S, t0) {
   return fin;
 }
 
-/* La salida principal del europeo, la determinista (HRES), en la misma malla que los escenarios, para dibujarla con ellos
+/* La salida principal del europeo, la determinista, en la misma malla que los escenarios, para dibujarla con ellos
  * en la web (lo pidió él, 15/12/2026): la lluvia y la nieve en el suelo de cada hora, con el mismo cálculo. Map por hora, o
- * null. No entra en ningún porcentaje. */
-async function determinista(S, previa) {
-  const d = await pedir('ECMWF HRES', `https://api.open-meteo.com/v1/forecast?${new URLSearchParams({ latitude: LAT, longitude: LON, models: 'ecmwf_ifs025',
-    hourly: 'temperature_2m,dew_point_2m,surface_pressure,precipitation,snowfall', forecast_days: 4, timeformat: 'unixtime' })}`, 'PREV_DET');
-  const h = d?.hourly;
+ * null. No entra en ningún porcentaje. Es el control del ensemble (el escenario sin retocar), que desde 2023 tiene la
+ * resolución de la determinista y da lo mismo que ella en la misma pasada (comprobado: 10,89 l/m² los dos, 16/12/2026).
+ * Antes se pedía aparte y a veces era 6 h más nueva que los escenarios y se salía de su abanico: tiene que ser
+ * SIEMPRE de la misma pasada (él, 16/12/2026). */
+function determinista(S, previa, h) {
   if (!h?.precipitation?.some(x => x !== null)) return null;
   const t = h.temperature_2m, sn = h.snowfall;
   const tw = t.map((x, i) => (sn[i] > 0 && x !== null ? (h.dew_point_2m[i] === null || h.surface_pressure[i] === null ? x : S.bulboHumedo(x, Math.min(h.dew_point_2m[i], x), h.surface_pressure[i])) : null));
@@ -255,7 +257,7 @@ async function ensemble(S) {
   const suf = ['', ...Array.from({ length: 50 }, (_, i) => `_member${String(i + 1).padStart(2, '0')}`)].filter(m => h[`precipitation${m}`]);
   const v = (k, m, i) => (h[k + m] ? h[k + m][i] : null);
   const previa = await nieveDeAntes(S, h.time[0]);   // la que ya hay en el suelo al empezar
-  const hres = await determinista(S, previa);
+  const hres = determinista(S, previa, h);   // el control: la misma pasada que los escenarios
   // Las dos cotas (js/sondeo.js): la de nieve (caen copos: termómetro húmedo +1 °C) y la eficiente (cuaja: +0,5 °C)
   const cotaEf = (m, i) => {
     const ps = v('surface_pressure', m, i), t2 = v('temperature_2m', m, i), td2 = v('dew_point_2m', m, i);
@@ -741,8 +743,8 @@ function resumen(hs) {
 
 /* La última pasada del europeo en Open-Meteo (pasada y sale, la hora a la que la puso, en segundos). Recién puesta no está
  * aún en todos sus servidores: se espera 10 min. null si no se puede saber. */
-async function pasadaEuropeo() {
-  const m = await bajar(META_EUROPEO).catch(() => null);
+async function pasadaEuropeo(meta = META_EUROPEO) {
+  const m = await bajar(meta).catch(() => null);
   return m?.last_run_initialisation_time && Date.now() - m.last_run_availability_time * 1000 > 10 * 60e3 ? { pasada: m.last_run_initialisation_time, sale: m.last_run_availability_time } : null;
 }
 
@@ -763,6 +765,8 @@ async function toca() {
     console.log('Previsión de Hacinas: hay un europeo nuevo; se espera al HARMONIE');
     return false;
   }
+  const en = await pasadaEuropeo(META_ENS);
+  if (en && antes.ensemble_pasada != null && en.pasada > antes.ensemble_pasada) { console.log('Previsión de Hacinas: hay un ensemble nuevo del europeo'); return true; }
   console.log(`Previsión de Hacinas: la publicada es de ${antes.generado} y no hay un europeo nuevo; todavía no toca`);
   return false;
 }
@@ -773,6 +777,7 @@ async function main() {
   vm.runInContext(`${fs.readFileSync(SONDEO, 'utf8')}\n;globalThis.Sondeo = Sondeo;`, ctx);
   const S = ctx.Sondeo;
   const europeo = (await pasadaEuropeo())?.pasada;   // antes de bajar nada: si sale otra mientras tanto, se rehace en el pase siguiente
+  const ensPasada = (await pasadaEuropeo(META_ENS))?.pasada;
   const [ar, ap] = [await horas(S, MODELOS[0]), await horas(S, MODELOS[1])], ry = await rayos();
   const nie = await niebla(ahora).catch(e => { console.log(`Niebla: ${e.message}`); return null; });
   const tc = await temperaturas(), ens = await ensemble(S);
@@ -821,6 +826,7 @@ async function main() {
   const salida = {
     sitio: 'Hacinas', altitud: ALTITUD, generado: new Date(ahora).toISOString(), rayos: ry.pasada,
     europeo: europeo ?? antes?.europeo ?? null,   // la pasada del europeo, en segundos: con ella se sabe si toca rehacerla
+    ensemble_pasada: ensPasada ?? antes?.ensemble_pasada ?? null,   // y la del ensemble (los escenarios y su control)
     rayos_hasta: ry.hasta ? new Date(ry.hasta * 1000).toISOString() : null,
     fuentes: 'AROME, AROME HD y ARPEGE de Météo-France, ICON del DWD y ECMWF (IFS y ensemble) por Open-Meteo (CC BY 4.0); rayos previstos del HARMONIE-AROME, © AEMET',
     correccion: { desde: CORR.desde, hasta: CORR.hasta },
