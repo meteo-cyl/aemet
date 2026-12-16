@@ -53,7 +53,7 @@ const META_EUROPEO = process.env.PREV_META || 'https://api.open-meteo.com/data/e
 // El ensemble llega unas horas después que la determinista de la misma pasada: también rehace la predicción (16/12/2026)
 const META_ENS = process.env.PREV_META_ENS || 'https://ensemble-api.open-meteo.com/data/ecmwf_ifs025_ensemble/static/meta.json';
 const AGUANTA = 9 * 3600e3;   // si falta la temperatura de un modelo, se deja la publicada mientras no pase de 9 h
-const VERSION = 29;        // subirla cuando cambie el cálculo: así se rehace en el siguiente pase, sin esperar a un europeo nuevo
+const VERSION = 30;        // subirla cuando cambie el cálculo: así se rehace en el siguiente pase, sin esperar a un europeo nuevo
 const VERSION_TEMP = 22;   // la primera VERSION con el cálculo de temperatura de ahora: ponerla igual a VERSION solo si cambia ese cálculo
 const TZ = 'Europe/Madrid', H = 3600e3, DIAS = 4;
 const TODOS = [1000, 950, 925, 900, 850, 800, 750, 700, 650, 600, 550, 500, 450, 400, 350, 300, 250, 200, 150, 100];
@@ -230,13 +230,17 @@ async function nieveDeAntes(S, t0) {
   return fin;
 }
 
-/* La salida principal del europeo, la determinista, en la misma malla que los escenarios, para dibujarla con ellos
+/* La salida principal del europeo, la determinista (HRES), en la misma malla que los escenarios, para dibujarla con ellos
  * en la web (lo pidió él, 15/12/2026): la lluvia y la nieve en el suelo de cada hora, con el mismo cálculo. Map por hora, o
- * null. No entra en ningún porcentaje. Es el control del ensemble (el escenario sin retocar), que desde 2023 tiene la
- * resolución de la determinista y da lo mismo que ella en la misma pasada (comprobado: 10,89 l/m² los dos, 16/12/2026).
- * Antes se pedía aparte y a veces era 6 h más nueva que los escenarios y se salía de su abanico: tiene que ser
- * SIEMPRE de la misma pasada (él, 16/12/2026). */
-function determinista(S, previa, h) {
+ * null. No entra en ningún porcentaje. Tiene que ser SIEMPRE de la misma pasada que los escenarios (él, 16/12/2026): se
+ * pide esa pasada concreta (pasada, en segundos, la del ensemble) a la API de pasadas sueltas de Open-Meteo. Antes iba
+ * aparte con la última, que a veces era 6 h más nueva y se salía del abanico. El control del ensemble NO vale: la
+ * lluvia sale igual, pero la temperatura cambia hasta 1,7 °C. Sin pasada conocida o si falla, sin línea. */
+async function determinista(S, previa, pasada) {
+  if (!pasada) return null;
+  const d = await pedir('ECMWF HRES', `https://single-runs-api.open-meteo.com/v1/forecast?${new URLSearchParams({ latitude: LAT, longitude: LON, models: 'ecmwf_ifs025',
+    run: new Date(pasada * 1000).toISOString().slice(0, 16), hourly: 'temperature_2m,dew_point_2m,surface_pressure,precipitation,snowfall', forecast_days: 4, timeformat: 'unixtime' })}`, 'PREV_DET');
+  const h = d?.hourly;
   if (!h?.precipitation?.some(x => x !== null)) return null;
   const t = h.temperature_2m, sn = h.snowfall;
   const tw = t.map((x, i) => (sn[i] > 0 && x !== null ? (h.dew_point_2m[i] === null || h.surface_pressure[i] === null ? x : S.bulboHumedo(x, Math.min(h.dew_point_2m[i], x), h.surface_pressure[i])) : null));
@@ -246,7 +250,7 @@ function determinista(S, previa, h) {
 
 /* Ensemble del ECMWF (51 escenarios), para lluvia, nieve y rachas. Devuelve resumir(horas): con esas horas (s),
  * cuántos escenarios dan lluvia, nieve que cuaja en Hacinas (con la cota eficiente de cada escenario) y rachas; o null. */
-async function ensemble(S) {
+async function ensemble(S, pasada) {
   if (!S.nieveEnSuelo) throw new Error('al js/sondeo.js del visor le falta nieveEnSuelo: hay que publicar antes el visor');
   const vars = ['temperature_2m', 'dew_point_2m', 'precipitation', 'snowfall', 'wind_gusts_10m', 'wind_direction_10m', 'surface_pressure',
     ...ENS_NIV.flatMap(p => [`temperature_${p}hPa`, `relative_humidity_${p}hPa`, `geopotential_height_${p}hPa`])];
@@ -257,7 +261,7 @@ async function ensemble(S) {
   const suf = ['', ...Array.from({ length: 50 }, (_, i) => `_member${String(i + 1).padStart(2, '0')}`)].filter(m => h[`precipitation${m}`]);
   const v = (k, m, i) => (h[k + m] ? h[k + m][i] : null);
   const previa = await nieveDeAntes(S, h.time[0]);   // la que ya hay en el suelo al empezar
-  const hres = determinista(S, previa, h);   // el control: la misma pasada que los escenarios
+  const hres = await determinista(S, previa, pasada);   // la de la misma pasada que los escenarios
   // Las dos cotas (js/sondeo.js): la de nieve (caen copos: termómetro húmedo +1 °C) y la eficiente (cuaja: +0,5 °C)
   const cotaEf = (m, i) => {
     const ps = v('surface_pressure', m, i), t2 = v('temperature_2m', m, i), td2 = v('dew_point_2m', m, i);
@@ -780,7 +784,7 @@ async function main() {
   const ensPasada = (await pasadaEuropeo(META_ENS))?.pasada;
   const [ar, ap] = [await horas(S, MODELOS[0]), await horas(S, MODELOS[1])], ry = await rayos();
   const nie = await niebla(ahora).catch(e => { console.log(`Niebla: ${e.message}`); return null; });
-  const tc = await temperaturas(), ens = await ensemble(S);
+  const tc = await temperaturas(), ens = await ensemble(S, ensPasada);
   // Los días con precipitación no hay niebla que valga (lo pidió él, 14/12/2026): la niebla, solo con tiempo estable (la
   // presión ya cuenta en su porcentaje). Fuera el porcentaje de todo el día, y con él los iconos y los textos
   if (ens) for (const x of nie || []) {
