@@ -56,7 +56,8 @@ const META_EUROPEO = process.env.PREV_META || 'https://api.open-meteo.com/data/e
 // El ensemble llega unas horas después que la determinista de la misma pasada: también rehace la predicción (16/12/2026)
 const META_ENS = process.env.PREV_META_ENS || 'https://ensemble-api.open-meteo.com/data/ecmwf_ifs025_ensemble/static/meta.json';
 const AGUANTA = 9 * 3600e3;   // si falta la temperatura de un modelo, se deja la publicada mientras no pase de 9 h
-const VERSION = 33;        // subirla cuando cambie el cálculo: así se rehace en el siguiente pase, sin esperar a un europeo nuevo
+const VERSION = 34;
+const LLUVIA_ABUNDANTE = 15;   // l/m², mediana del ensemble (ver cieloDelDia)        // subirla cuando cambie el cálculo: así se rehace en el siguiente pase, sin esperar a un europeo nuevo
 const VERSION_TEMP = 22;   // la primera VERSION con el cálculo de temperatura de ahora: ponerla igual a VERSION solo si cambia ese cálculo
 const TZ = 'Europe/Madrid', H = 3600e3, DIAS = 4;
 const TODOS = [1000, 950, 925, 900, 850, 800, 750, 700, 650, 600, 550, 500, 450, 400, 350, 300, 250, 200, 150, 100];
@@ -686,7 +687,10 @@ function cieloDelDia(D, nub, ens, tormenta, viento, nocheF) {   // tormenta: 0 n
   const c = (icono, txt, conHasta = true) => ({ icono, txt, modelo, hasta: conHasta ? hasta : null, nubes: pocas ? null : Math.round(media), altas: pocas ? null : Math.round(altas), niebla_h: niebla });
   // Por orden: tormenta probable, nevada, nieve, tormenta posible, lluvia y nieve, lluvia (abundante), posible nieve,
   // posible lluvia; después, niebla y nubes (con viento fuerte, el icono del viento). Las probabilidades, del ensemble.
-  const e = ens || {}, nv = e.p_nv || {}, ll = e.p_ll || {};
+  const e = ens || {}, nv = e.p_nv || {};
+  // «Lluvia abundante»: la mediana de los escenarios, 15 l/m² o más (la mitad dan eso o más). Hasta el 17/12/2026 era
+  // la mitad con 10 o más; lo subió él a 15, como «lluvia abundante» en los iconos de la tabla mensual (IconosDia).
+  const mucha = (e.lluvia_p50 ?? 0) >= LLUVIA_ABUNDANTE;
   if (tormenta >= 2) return c('tormenta', 'Tormentas', false);
   if (nv[5] >= 50) return c('nieve_fuerte', 'Nevada', false);
   if (nv[1] >= 50) return c('nieve', 'Nieve', false);
@@ -695,11 +699,12 @@ function cieloDelDia(D, nub, ens, tormenta, viento, nocheF) {   // tormenta: 0 n
   // Si es probable que nieve (50 %) siempre se dice, cuaje o no: que nadie vea nevar habiendo leído «Lluvia» (lo pidió él,
   // 14/12/2026). Con menos del 20 % de que cuaje 1 cm, «no se espera que cuaje». Ojo: p_lluvia es toda la precipitación.
   // Con lluvia abundante a la vez (la mitad de los escenarios, 10 l/m² o más), las dos cosas (lo pidió él, 17/12/2026)
-  const abundante = ll[10] >= 50 ? 'Lluvia abundante y nieve' : 'Nieve';
+  const abundante = mucha ? 'Lluvia abundante y nieve' : 'Nieve';
   if (e.p_nieva >= 50) return nv[1] >= 20 ? c('nieve', `${abundante}, podría cuajar`, false) : c('aguanieve', `${abundante}, no se espera que cuaje`, false);
   const algoNieve = e.p_nieva >= 20 || nv[1] >= 20;
-  if (algoNieve && e.p_lluvia >= 60) return c('aguanieve', (ll[10] >= 50 ? 'Lluvia abundante' : 'Lluvia') + ' y posible nieve', false);
-  if (ll[10] >= 50) return c('lluvia_fuerte', 'Lluvia abundante', false);
+  if (algoNieve && e.p_lluvia >= 60) return c('aguanieve', (mucha ? 'Lluvia abundante' : 'Lluvia') + ' y posible nieve', false);
+  // Con TSTM de invierno, que se sepa que es de chubascos (lo pidió él, 17/12/2026)
+  if (mucha) return c('lluvia_fuerte', conv ? 'Lluvia abundante, chubascos' : 'Lluvia abundante', false);
   if (e.p_lluvia >= 60) return conv ? c(noche ? 'lluvia' : 'chubasco', 'Chubascos', false) : c('lluvia', 'Lluvia', false);
   if (algoNieve) return c('nieve_posible', e.p_lluvia >= 30 && e.p_nieva < e.p_lluvia ? 'Posible lluvia o nieve' : 'Posible nieve', false);
   if (pocas) return null;
