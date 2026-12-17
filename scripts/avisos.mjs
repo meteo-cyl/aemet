@@ -6,8 +6,8 @@
  *      sitio y modelo se mira una vez por hora.
  *   ⚡ Rayos previstos por el HARMONIE-AROME de AEMET (rama «hrayos»; lo mismo que el meteograma del visor):
  *      rayos/km² en 1 h y en 3 h, hoy y mañana, en los 11 tramos de AEMET.
- *   ❄️ Nieve mañana con ensembles: la parte de los escenarios que dan la nieve elegida (1 cm o más…), como «❄️ ≥1 cm»
- *      de la tabla por días del visor. Cada uno elige: PE-AROME (rama «pearome», 25 escenarios, solo Castilla y León;
+ *   ❄️ Nieve mañana con ensembles: la parte de los escenarios en que CUAJA la nieve elegida (1 cm o más…), con el
+ *      algoritmo propio del visor (Sondeo.nieveEnSuelo de js/sondeo.js, el mismo que MeteoHacinas; ver cuajaManana). Cada uno elige: PE-AROME (rama «pearome», 25 escenarios, solo Castilla y León;
  *      si falla o no llega, ECMWF ENS), ECMWF ENS (51), los dos, o los tres (y GFS ENS, 31; los de Open-Meteo, cada
  *      sitio como mucho cada 3 h). Con varios, avisa si cualquiera llega al umbral.
  *
@@ -185,7 +185,31 @@ const textoTramo = (ind, k) => {
   return z === null ? `más de ${n(a)}` : `${n(a)}–${n(z)}`;
 };
 
-/* Nieve de mañana en un sitio con el PE-AROME: lo de cada escenario (cm), o null si no cubre mañana o está fuera. */
+/* La nieve nueva que CUAJA mañana en cada escenario (cm), con el algoritmo propio del visor: Sondeo.nieveEnSuelo (y
+ * parteCuaja, con la tabla NIEVE de js/sondeo.js: el termómetro húmedo, la temperatura, lo fuerte que cae y si es de día),
+ * el mismo que la previsión de MeteoHacinas (scripts/prevision_hacinas.mjs, «ensemble»). En cada escenario, lo más que
+ * llega a haber en el suelo a lo largo de mañana empezando sin nieve. Antes (hasta el 17/12/2026) se sumaba la nieve que
+ * da el modelo, cuajara o no: con 1-2 °C daba avisos de nieve que luego no cuajaba.
+ * xs: segundos (cada dato es lo del paso que acaba ahí; el paso es mañana si su mitad lo es); es: por escenario,
+ * {t (°C), n (cm de nieve del modelo), p (mm), tw (°C o null)}, listas como xs. {dia, vals} o null si no llega a 20 h. */
+function cuajaManana(xs, es, manana) {
+  const S = cargarSondeo();
+  if (!S.nieveEnSuelo) throw new Error('al sondeo.js del visor le falta nieveEnSuelo');
+  const ix = xs.map((_, i) => i).filter(i => i > 0 && dia((xs[i] + xs[i - 1]) / 2 * 1000) === manana);
+  if (!ix.length) return null;
+  // El dato de antes de mañana va delante sin nieve: solo para que el primer paso tenga su duración y su temperatura
+  const sel = [ix[0] - 1, ...ix], de = (a, k0 = null) => sel.map((i, k) => (k === 0 && k0 !== null ? k0 : a ? a[i] ?? null : null));
+  const hay = v => v !== null && v !== undefined;
+  let horas = 0;
+  for (const i of ix) if (es.some(e => hay(e.t[i]))) horas += (xs[i] - xs[i - 1]) / 3600;
+  const vals = es.filter(e => ix.some(i => hay(e.t[i]))).map(e => {
+    const suelo = S.nieveEnSuelo(sel.map(i => xs[i]), de(e.t), de(e.n, 0), de(e.p, 0), { tw: e.tw ? de(e.tw) : null });
+    return Math.max(0, ...suelo.filter(hay));
+  });
+  return horas >= 20 && vals.length ? { dia: manana, vals } : null;
+}
+
+/* Nieve que cuaja mañana en un sitio con el PE-AROME (cada 6 h; sin punto de rocío: va con la temperatura). */
 async function cargarPearome() { return { ind: await bajar(`${PEAROME}/indice.json`), bloques: new Map() }; }
 async function nieveEn(lugar, pe, ahora) {
   const { ind } = pe, r = ind.rejilla;
@@ -195,38 +219,34 @@ async function nieveEn(lugar, pe, ahora) {
   if (!pe.bloques.has(nombre)) pe.bloques.set(nombre, JSON.parse(zlib.gunzipSync(await bajar(`${PEAROME}/${nombre}`, true)).toString('utf8')));
   const b = pe.bloques.get(nombre);
   const p = b.pasada === ind.pasada ? b.puntos[`${fi % r.bloque}_${co % r.bloque}`] : null;
-  if (!p || !p.n) return null;
-  const manana = diaSiguiente(dia(ahora)), suma = p.n.map(() => 0), con = p.n.map(() => false);
-  let horas = 0;
-  for (let i = 0; i <= ind.horas; i++) {
-    if (dia((ind.inicio + i * 3600) * 1000) !== manana) continue;
-    let alguno = false;
-    p.n.forEach((m, j) => { if (m[i] !== null && m[i] !== undefined) { suma[j] += m[i] / 10; con[j] = true; alguno = true; } });
-    if (alguno) horas += 6;
-  }
-  const vals = suma.filter((_, j) => con[j]);
-  return horas >= 20 && vals.length ? { dia: manana, vals, pasada: ind.pasada } : null;
+  if (!p || !p.n || !p.t) return null;
+  const hay = v => v !== null && v !== undefined, d10 = v => (hay(v) ? v / 10 : null);
+  const ii = Array.from({ length: ind.horas + 1 }, (_, i) => i).filter(i => p.t.some(m => hay(m[i])));
+  const n = cuajaManana(ii.map(i => ind.inicio + i * 3600),
+    p.t.map((m, j) => ({ t: ii.map(i => d10(m[i])), n: ii.map(i => d10(p.n[j]?.[i])), p: ii.map(i => d10(p.p?.[j]?.[i])), tw: null })),
+    diaSiguiente(dia(ahora)));
+  return n && { ...n, pasada: ind.pasada };
 }
 
-/* Nieve de mañana con un ensemble de Open-Meteo (ecmwf, gfs): como nieveEn. Se guarda 3 h por sitio. */
+/* Nieve que cuaja mañana con un ensemble de Open-Meteo (ecmwf, gfs): como nieveEn, cada hora y con el termómetro húmedo
+ * (como MeteoHacinas). Se guarda 3 h por sitio. */
 async function nieveEnsemble(lugar, cache, ahora, id) {
-  const guardado = cache[`nieve_${id}`];
+  delete cache[`nieve_${id}`];   // lo guardado antes del 17/12/2026: la nieve del modelo, sin mirar si cuaja
+  const guardado = cache[`cuaja_${id}`];
   if (guardado && ahora - guardado.mirado < 3 * H && !PRUEBA) return guardado.n;
-  const q = new URLSearchParams({ latitude: lugar.lat, longitude: lugar.lon, models: ENS_ID[id], hourly: 'snowfall', timeformat: 'unixtime', forecast_days: 3, timezone: TZ });
+  const q = new URLSearchParams({ latitude: lugar.lat, longitude: lugar.lon, models: ENS_ID[id], timeformat: 'unixtime', forecast_days: 3, timezone: TZ,
+    hourly: 'temperature_2m,dew_point_2m,surface_pressure,precipitation,snowfall' });
   const fichero = process.env[`AVISOS_ENS_${id.toUpperCase()}`];
   const d = fichero ? leerJSON(fichero, null) : await bajar(`https://ensemble-api.open-meteo.com/v1/ensemble?${q}`);
-  const h = d.hourly, miembros = Object.keys(h).filter(k => k === 'snowfall' || k.startsWith('snowfall_member'));
-  const manana = diaSiguiente(dia(ahora)), suma = miembros.map(() => 0), con = miembros.map(() => false);
-  let horas = 0;
-  h.time.forEach((t, i) => {
-    if (dia(t * 1000) !== manana) return;
-    let alguno = false;
-    miembros.forEach((m, j) => { const v = h[m][i]; if (v !== null && v !== undefined) { suma[j] += v; con[j] = true; alguno = true; } });
-    if (alguno) horas++;
-  });
-  const vals = suma.filter((_, j) => con[j]);
-  const n = horas >= 20 && vals.length ? { dia: manana, vals } : null;
-  cache[`nieve_${id}`] = { mirado: ahora, n };
+  const h = d.hourly, S = cargarSondeo(), hay = v => v !== null && v !== undefined;
+  const suf = Object.keys(h).filter(k => k === 'snowfall' || k.startsWith('snowfall_member')).map(k => k.slice('snowfall'.length));
+  const col = (k, m) => h[k + m] || h[k] || [];   // si un escenario no trae algo, el del control (no debería pasar)
+  const n = cuajaManana(h.time, suf.map(m => {
+    const t = col('temperature_2m', m), td = col('dew_point_2m', m), ps = col('surface_pressure', m), sn = h[`snowfall${m}`];
+    return { t, n: sn, p: col('precipitation', m),
+      tw: t.map((x, i) => (sn[i] > 0 && hay(x) ? (hay(td[i]) && hay(ps[i]) ? S.bulboHumedo(x, Math.min(td[i], x), ps[i]) : x) : null)) };
+  }), diaSiguiente(dia(ahora)));
+  cache[`cuaja_${id}`] = { mirado: ahora, n };
   return n;
 }
 
@@ -243,7 +263,7 @@ function textoNieve(n, cm, nombre) {
   const si = n.vals.filter(v => v >= cm).length, prob = 100 * si / n.vals.length;
   const orden = [...n.vals].sort((a, z) => a - z);
   return { prob, texto: `<b>${nombre}</b>: <b>${f0(prob)} %</b> de ${cm} cm o más (${si} de ${n.vals.length} escenarios); ` +
-    `lo normal, ${f1(orden[Math.floor(orden.length / 2)])} cm; el que más, ${f0(orden[orden.length - 1])} cm.` };
+    `lo normal, ${f1(orden[Math.floor(orden.length / 2)])} cm; el que más, ${f1(orden[orden.length - 1])} cm.` };
 }
 const TXT_ENS = { pearome: 'con el PE-AROME (o el ECMWF ENS si falla)', ecmwf: 'con el ECMWF ENS', ambos: 'con el PE-AROME y el ECMWF ENS', todos: 'con PE-AROME, ECMWF ENS y GFS ENS' };
 /* Los ensembles de nieve que valen para una persona: [[id, n], …] según lo que eligió y lo que hay en su sitio. */
@@ -430,7 +450,7 @@ async function main() {
       if (prob >= c.nieve.prob && (!antes || (antes < 80 && prob >= 80))) {
         p.nieve[d] = prob;
         const respaldo = r.nieve.motivo && (c.nieve.modelo || 'pearome') !== 'ecmwf' ? `\n<i>El PE-AROME ${r.nieve.motivo}${(c.nieve.modelo || 'pearome') === 'pearome' ? ': va con el ECMWF ENS' : ''}.</i>` : '';
-        msjs.push(`❄️ <b>Nieve en ${lugar} mañana, ${nombreDia(d)}</b>\n${textos.map(t => t.texto).join('\n')}${respaldo}`);
+        msjs.push(`❄️ <b>Nieve que cuaja en ${lugar} mañana, ${nombreDia(d)}</b>\n${textos.map(t => t.texto).join('\n')}${respaldo}`);
       }
     }
     // «Mandarme una prueba» del panel: cómo está ahora todo, pase o no de los umbrales.
