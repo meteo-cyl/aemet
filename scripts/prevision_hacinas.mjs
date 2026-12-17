@@ -56,7 +56,7 @@ const META_EUROPEO = process.env.PREV_META || 'https://api.open-meteo.com/data/e
 // El ensemble llega unas horas después que la determinista de la misma pasada: también rehace la predicción (16/12/2026)
 const META_ENS = process.env.PREV_META_ENS || 'https://ensemble-api.open-meteo.com/data/ecmwf_ifs025_ensemble/static/meta.json';
 const AGUANTA = 9 * 3600e3;   // si falta la temperatura de un modelo, se deja la publicada mientras no pase de 9 h
-const VERSION = 32;        // subirla cuando cambie el cálculo: así se rehace en el siguiente pase, sin esperar a un europeo nuevo
+const VERSION = 33;        // subirla cuando cambie el cálculo: así se rehace en el siguiente pase, sin esperar a un europeo nuevo
 const VERSION_TEMP = 22;   // la primera VERSION con el cálculo de temperatura de ahora: ponerla igual a VERSION solo si cambia ese cálculo
 const TZ = 'Europe/Madrid', H = 3600e3, DIAS = 4;
 const TODOS = [1000, 950, 925, 900, 850, 800, 750, 700, 650, 600, 550, 500, 450, 400, 350, 300, 250, 200, 150, 100];
@@ -694,7 +694,9 @@ function cieloDelDia(D, nub, ens, tormenta, viento, nocheF) {   // tormenta: 0 n
   if (tormenta === 1) return c(noche ? 'tormenta' : 'tormenta_posible', 'Posibles tormentas', false);
   // Si es probable que nieve (50 %) siempre se dice, cuaje o no: que nadie vea nevar habiendo leído «Lluvia» (lo pidió él,
   // 14/12/2026). Con menos del 20 % de que cuaje 1 cm, «no se espera que cuaje». Ojo: p_lluvia es toda la precipitación.
-  if (e.p_nieva >= 50) return nv[1] >= 20 ? c('nieve', 'Nieve, podría cuajar', false) : c('aguanieve', 'Nieve, no se espera que cuaje', false);
+  // Con lluvia abundante a la vez (la mitad de los escenarios, 10 l/m² o más), las dos cosas (lo pidió él, 17/12/2026)
+  const abundante = ll[10] >= 50 ? 'Lluvia abundante y nieve' : 'Nieve';
+  if (e.p_nieva >= 50) return nv[1] >= 20 ? c('nieve', `${abundante}, podría cuajar`, false) : c('aguanieve', `${abundante}, no se espera que cuaje`, false);
   const algoNieve = e.p_nieva >= 20 || nv[1] >= 20;
   if (algoNieve && e.p_lluvia >= 60) return c('aguanieve', (ll[10] >= 50 ? 'Lluvia abundante' : 'Lluvia') + ' y posible nieve', false);
   if (ll[10] >= 50) return c('lluvia_fuerte', 'Lluvia abundante', false);
