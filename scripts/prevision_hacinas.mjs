@@ -24,6 +24,9 @@
  *   tormenta  1 TSTM, 2 MRGL, 3 SLGT o más (sondeo.js); los rayos previstos suben al menos a 1 (desde el tramo 1 de
  *             11), 2 (desde el 3) o 3 (desde el 6). Además va «sondeo» (0-5: nada, TSTM, MRGL, SLGT, ENH, MDT, la escala
  *             del SPC que da sondeo.js) y «rayos» (tramo 0-11 del HARMONIE), para enseñarlos por separado.
+ *             De noviembre a febrero (INVIERNO) el TSTM no cuenta: con 200-300 J/kg de CAPE y aire frío aquí salen
+ *             chubascos, no tormentas (decidido por él, 17/12/2026). Esas horas van con «chubascos» y el cielo dice
+ *             «Chubascos» en vez de «Lluvia». MRGL o más, o rayos del HARMONIE, siguen siendo tormenta.
  *   nieve     con el ensemble (cm de nieve nueva que cuaja en Hacinas, con S.nieveEnSuelo del visor): 3 si P(≥5 cm) ≥ 30 %
  *             o P(≥10 cm) ≥ 10 %; 2 si P(≥1 cm) ≥ 30 % o P(≥5 cm) ≥ 10 %; 1 si P(≥1 cm) ≥ 10 % o el 10 % de escenarios dan algo que cuaja. Sin ensemble, con el determinista: 1 si precipita con la cota eficiente a menos de
  *             300 m sobre Hacinas o cae algo de nieve; 2 desde 1 cm; 3 desde 5 cm
@@ -53,7 +56,7 @@ const META_EUROPEO = process.env.PREV_META || 'https://api.open-meteo.com/data/e
 // El ensemble llega unas horas después que la determinista de la misma pasada: también rehace la predicción (16/12/2026)
 const META_ENS = process.env.PREV_META_ENS || 'https://ensemble-api.open-meteo.com/data/ecmwf_ifs025_ensemble/static/meta.json';
 const AGUANTA = 9 * 3600e3;   // si falta la temperatura de un modelo, se deja la publicada mientras no pase de 9 h
-const VERSION = 31;        // subirla cuando cambie el cálculo: así se rehace en el siguiente pase, sin esperar a un europeo nuevo
+const VERSION = 32;        // subirla cuando cambie el cálculo: así se rehace en el siguiente pase, sin esperar a un europeo nuevo
 const VERSION_TEMP = 22;   // la primera VERSION con el cálculo de temperatura de ahora: ponerla igual a VERSION solo si cambia ese cálculo
 const TZ = 'Europe/Madrid', H = 3600e3, DIAS = 4;
 const TODOS = [1000, 950, 925, 900, 850, 800, 750, 700, 650, 600, 550, 500, 450, 400, 350, 300, 250, 200, 150, 100];
@@ -85,6 +88,10 @@ async function bajar(url, binario = false) {
   }
 }
 
+// Meses en que el TSTM del sondeo no es tormenta sino chubascos (ver «tormenta» arriba)
+const INVIERNO = [11, 12, 1, 2];
+const enInvierno = s => INVIERNO.includes(Number(dia(s * 1000).slice(5, 7)));
+
 /* Hora a hora con un modelo: {t (s): {...}}, o {} si falla. */
 async function horas(S, [nombre, id, n, prueba]) {
   const niveles = TODOS.flatMap(p => ['temperature', 'dew_point', 'wind_speed', 'wind_direction', 'geopotential_height'].map(v => `${v}_${p}hPa`));
@@ -99,9 +106,10 @@ async function horas(S, [nombre, id, n, prueba]) {
     if (h.temperature_2m[i] === null) return;
     let ind = null;
     try { ind = S.analizar(S.perfil(h, i, TODOS, d.elevation)); } catch { /* hora sin perfil */ }
+    const nt = ind ? ind.peligro.n : 0, chub = nt === 1 && enInvierno(t);   // TSTM en invierno: chubascos
     out[t] = {
       modelo: nombre, t: h.temperature_2m[i], lluvia: h.precipitation[i] ?? 0, nieve: h.snowfall[i] ?? 0, racha: h.wind_gusts_10m[i] ?? 0,
-      tormenta: ind ? ind.peligro.n : 0, cape: ind ? Math.round(ind.mu.cape || 0) : 0,
+      tormenta: chub ? 0 : nt, chubascos: chub ? 1 : 0, cape: ind ? Math.round(ind.mu.cape || 0) : 0,
       cotaEf: ind && ind.cotaEficiente !== null ? Math.round(d.elevation + ind.cotaEficiente) : null,
       presion: h.pressure_msl[i] ?? null, capa: capaBaja(h, i, d.elevation),
     };
@@ -673,6 +681,8 @@ function cieloDelDia(D, nub, ens, tormenta, viento, nocheF) {   // tormenta: 0 n
   // (va aparte, «hasta»: pegado al texto, «Niebla (hasta las 14 h)» parecía que la niebla se iba a las 14 h)
   const hasta = cubiertas.length < (dia.length ? dia : ts).length && cubiertas.length ? horaDe(Math.max(...cubiertas) * 1000) + 1 : null;
   const modelo = 'media de modelos', posible = !hs.some(x => x.niebla === 2);
+  // TSTM de invierno en ese rato: si llueve, «Chubascos» en vez de «Lluvia»
+  const conv = D.franjas.flat().some(h => h.chubascos && (dia.length ? dia : ts).includes(h.ts));
   const c = (icono, txt, conHasta = true) => ({ icono, txt, modelo, hasta: conHasta ? hasta : null, nubes: pocas ? null : Math.round(media), altas: pocas ? null : Math.round(altas), niebla_h: niebla });
   // Por orden: tormenta probable, nevada, nieve, tormenta posible, lluvia y nieve, lluvia (abundante), posible nieve,
   // posible lluvia; después, niebla y nubes (con viento fuerte, el icono del viento). Las probabilidades, del ensemble.
@@ -688,10 +698,10 @@ function cieloDelDia(D, nub, ens, tormenta, viento, nocheF) {   // tormenta: 0 n
   const algoNieve = e.p_nieva >= 20 || nv[1] >= 20;
   if (algoNieve && e.p_lluvia >= 60) return c('aguanieve', (ll[10] >= 50 ? 'Lluvia abundante' : 'Lluvia') + ' y posible nieve', false);
   if (ll[10] >= 50) return c('lluvia_fuerte', 'Lluvia abundante', false);
-  if (e.p_lluvia >= 60) return c('lluvia', 'Lluvia', false);
+  if (e.p_lluvia >= 60) return conv ? c(noche ? 'lluvia' : 'chubasco', 'Chubascos', false) : c('lluvia', 'Lluvia', false);
   if (algoNieve) return c('nieve_posible', e.p_lluvia >= 30 && e.p_nieva < e.p_lluvia ? 'Posible lluvia o nieve' : 'Posible nieve', false);
   if (pocas) return null;
-  if (e.p_lluvia >= 30) return c(noche ? 'nube' : 'chubasco', 'Posible lluvia');
+  if (e.p_lluvia >= 30) return c(noche ? 'nube' : 'chubasco', conv ? 'Posibles chubascos' : 'Posible lluvia');
   // El día entero, solo si es casi todo niebla: con la mañana de niebla y la tarde de sol, va en «nieblas por la mañana»
   if (niebla >= hs.length * (nocheF === undefined && dia.length ? 0.7 : 0.5)) {   // haya o no nubes por encima
     // «Posible» (50 o 60 %): el sol (o la luna) entre la niebla; las barras solas, desde el 70 % (lo pidió él, 13/12/2026)
@@ -749,6 +759,7 @@ function resumen(hs) {
   return {
     modelo: [...new Set(hs.map(h => h.modelo))].join('+'),
     tormenta: nivTormenta(tn, rk), sondeo: tn, rayos: rk, cape: Math.max(...hs.map(h => h.cape)),
+    chubascos: hs.some(h => h.chubascos) ? 1 : 0,   // TSTM de invierno en alguna hora (no cuenta como tormenta)
     nieve: nivNieve(cm, precip.some(h => h.cotaEf !== null && h.cotaEf <= ALTITUD + 300)), nieve_cm: r1(cm),
     cota: cotas.length ? Math.round(Math.min(...cotas) / 50) * 50 : null,
     lluvia: r1(hs.reduce((s, h) => s + h.lluvia, 0)),
