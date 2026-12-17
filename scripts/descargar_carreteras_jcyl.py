@@ -18,8 +18,11 @@ máxima y mínima del día y la racha máxima de la última hora.
 
 LLUVIA: activada desde el 7/12/2026 a petición del usuario. «rainlevel» NO son los mm de los 10 min sino la
 intensidad en mm/h (sale de 0,6 en 0,6: 1,2 · 1,8 · 3,0…); hasta el 17/12/2026 se sumaba tal cual y el día
-salía 6 veces mayor que en AEMET al lado. Ahora se guarda en mm de los 10 min (mm/h ÷ 6) y el historial
-lleva "lluvia": "mm"; uno anterior sin esa marca se pasa a mm una sola vez. Cuando no llueve no manda nada.
+salía 6 veces mayor que en AEMET al lado. En el historial se guarda la intensidad («pi», mm/h) y en cada
+ejecución se calcula «p» (mm) con los minutos desde el dato anterior de esa estación: 10 en casi todas, 14-15
+en dos de Zamora (ZA_HEDRL, ZA_PUESA); si falta algún dato y el hueco es mayor, se cuentan 10. La marca
+"lluvia" del historial dice cómo está guardado ("pi"; antes, "mm" = mm/h ÷ 6, o nada = mm/h) y lo viejo se pasa
+una sola vez. Cuando no llueve no manda nada.
 Para quitarla: USAR_LLUVIA = False y PODAR_DIAS = 26 / 24.
 
 Uso:  python3 scripts/descargar_carreteras_jcyl.py
@@ -53,10 +56,16 @@ def num(v, minimo, maximo):
     return v if minimo <= v <= maximo else None
 
 
-def lluvia_10min(rainlevel):
-    """mm caídos en los 10 min a partir de «rainlevel», que es la intensidad en mm/h."""
-    v = num(rainlevel, 0, 360)
-    return None if v is None else round(v / 6, 3)
+def calcular_lluvia(obs):
+    """«p» (mm) de cada lectura de una estación: su intensidad («pi», mm/h) por los minutos desde la anterior."""
+    anterior = None
+    for h in sorted(obs, key=comun.leer_iso):
+        momento, v = comun.leer_iso(h), obs[h]
+        minutos = (momento - anterior).total_seconds() / 60 if anterior else 10
+        if not 10 <= minutos <= 15:
+            minutos = 10
+        v["p"] = None if v.get("pi") is None else round(v["pi"] * minutos / 60, 3)
+        anterior = momento
 
 
 def consultar(tipo, desde):
@@ -71,13 +80,13 @@ def consultar(tipo, desde):
 
 def main():
     ahora = comun.ahora_utc()
-    hist = comun.leer_json(HISTORIAL, {"ultima": None, "estaciones": {}, "lluvia": "mm"})
-    if hist.get("lluvia") != "mm":   # historial de antes del 17/12/2026: la lluvia, en mm/h
+    hist = comun.leer_json(HISTORIAL, {"ultima": None, "estaciones": {}, "lluvia": "pi"})
+    if hist.get("lluvia") != "pi":   # historial de antes: «p» en mm/h (sin marca) o en mm/h ÷ 6 ("mm")
+        factor = 6 if hist.get("lluvia") == "mm" else 1
         for obs in hist["estaciones"].values():
             for v in obs.values():
-                if v.get("p") is not None:
-                    v["p"] = round(v["p"] / 6, 3)
-        hist["lluvia"] = "mm"
+                v["pi"] = None if v.get("p") is None else round(v["p"] * factor, 2)
+        hist["lluvia"] = "pi"
     with open(LISTADO, encoding="utf-8") as f:
         listado = {e["id"]: e for e in csv.DictReader(f)}
 
@@ -97,7 +106,7 @@ def main():
                 "vv": num(r.get("windspeed"), 0, 250),
                 "dv": num(r.get("winddirection"), 0, 360),
                 "racha": num(r.get("windgust"), 0, 300),
-                "p": lluvia_10min(r.get("rainlevel")) if USAR_LLUVIA else None,
+                "pi": num(r.get("rainlevel"), 0, 360) if USAR_LLUVIA else None,   # intensidad, mm/h
                 "hr": num(r.get("relativehumidity"), 1, 100),
                 "td": num(r.get("dewpoint"), -60, 40),
                 "tc": num(r.get("roadtemperature"), -40, 70),   # calzada: solo las RoadfrostsensorRaw
@@ -110,6 +119,7 @@ def main():
     for sid, obs in list(hist["estaciones"].items()):
         obs = comun.podar(obs, ahora, dias=PODAR_DIAS)
         hist["estaciones"][sid] = obs
+        calcular_lluvia(obs)
         if not obs:
             del hist["estaciones"][sid]
             continue
