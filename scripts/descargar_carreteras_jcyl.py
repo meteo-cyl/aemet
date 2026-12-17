@@ -16,9 +16,11 @@ Desde el 9/12/2026 se descarga aquí cada 10 minutos, con AEMET (antes, en la ac
 al día). En cada ejecución se piden solo los últimos ~70 minutos; el historial (26 h) se guarda para la
 máxima y mínima del día y la racha máxima de la última hora.
 
-LLUVIA: activada desde el 7/12/2026 a petición del usuario. Ojo: casi ningún pluviómetro manda dato y
-los pocos que lo hacen repiten valores sospechosos (1,8 mm en 10 min en sitios distintos un día casi
-seco). Para quitarla: USAR_LLUVIA = False y PODAR_DIAS = 26 / 24.
+LLUVIA: activada desde el 7/12/2026 a petición del usuario. «rainlevel» NO son los mm de los 10 min sino la
+intensidad en mm/h (sale de 0,6 en 0,6: 1,2 · 1,8 · 3,0…); hasta el 17/12/2026 se sumaba tal cual y el día
+salía 6 veces mayor que en AEMET al lado. Ahora se guarda en mm de los 10 min (mm/h ÷ 6) y el historial
+lleva "lluvia": "mm"; uno anterior sin esa marca se pasa a mm una sola vez. Cuando no llueve no manda nada.
+Para quitarla: USAR_LLUVIA = False y PODAR_DIAS = 26 / 24.
 
 Uso:  python3 scripts/descargar_carreteras_jcyl.py
 """
@@ -51,6 +53,12 @@ def num(v, minimo, maximo):
     return v if minimo <= v <= maximo else None
 
 
+def lluvia_10min(rainlevel):
+    """mm caídos en los 10 min a partir de «rainlevel», que es la intensidad en mm/h."""
+    v = num(rainlevel, 0, 360)
+    return None if v is None else round(v / 6, 3)
+
+
 def consultar(tipo, desde):
     q = urllib.parse.urlencode({
         "path": CDA, "dataAccessId": tipo, "paramstart": desde.strftime("%Y-%m-%d %H:%M:%S"),
@@ -63,7 +71,13 @@ def consultar(tipo, desde):
 
 def main():
     ahora = comun.ahora_utc()
-    hist = comun.leer_json(HISTORIAL, {"ultima": None, "estaciones": {}})
+    hist = comun.leer_json(HISTORIAL, {"ultima": None, "estaciones": {}, "lluvia": "mm"})
+    if hist.get("lluvia") != "mm":   # historial de antes del 17/12/2026: la lluvia, en mm/h
+        for obs in hist["estaciones"].values():
+            for v in obs.values():
+                if v.get("p") is not None:
+                    v["p"] = round(v["p"] / 6, 3)
+        hist["lluvia"] = "mm"
     with open(LISTADO, encoding="utf-8") as f:
         listado = {e["id"]: e for e in csv.DictReader(f)}
 
@@ -83,7 +97,7 @@ def main():
                 "vv": num(r.get("windspeed"), 0, 250),
                 "dv": num(r.get("winddirection"), 0, 360),
                 "racha": num(r.get("windgust"), 0, 300),
-                "p": num(r.get("rainlevel"), 0, 60) if USAR_LLUVIA else None,
+                "p": lluvia_10min(r.get("rainlevel")) if USAR_LLUVIA else None,
                 "hr": num(r.get("relativehumidity"), 1, 100),
                 "td": num(r.get("dewpoint"), -60, 40),
                 "tc": num(r.get("roadtemperature"), -40, 70),   # calzada: solo las RoadfrostsensorRaw
