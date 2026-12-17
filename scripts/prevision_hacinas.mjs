@@ -53,7 +53,7 @@ const META_EUROPEO = process.env.PREV_META || 'https://api.open-meteo.com/data/e
 // El ensemble llega unas horas después que la determinista de la misma pasada: también rehace la predicción (16/12/2026)
 const META_ENS = process.env.PREV_META_ENS || 'https://ensemble-api.open-meteo.com/data/ecmwf_ifs025_ensemble/static/meta.json';
 const AGUANTA = 9 * 3600e3;   // si falta la temperatura de un modelo, se deja la publicada mientras no pase de 9 h
-const VERSION = 30;        // subirla cuando cambie el cálculo: así se rehace en el siguiente pase, sin esperar a un europeo nuevo
+const VERSION = 31;        // subirla cuando cambie el cálculo: así se rehace en el siguiente pase, sin esperar a un europeo nuevo
 const VERSION_TEMP = 22;   // la primera VERSION con el cálculo de temperatura de ahora: ponerla igual a VERSION solo si cambia ese cálculo
 const TZ = 'Europe/Madrid', H = 3600e3, DIAS = 4;
 const TODOS = [1000, 950, 925, 900, 850, 800, 750, 700, 650, 600, 550, 500, 450, 400, 350, 300, 250, 200, 150, 100];
@@ -239,18 +239,29 @@ async function nieveDeAntes(S, t0) {
 let detFallo = null;   // por qué no hay línea determinista (va al JSON publicado: el registro de GitHub no se ve sin sesión)
 async function determinista(S, previa, pasada, ultima) {
   if (!pasada) { detFallo = 'no se sabe la pasada del ensemble'; return null; }
-  const q = { latitude: LAT, longitude: LON, models: 'ecmwf_ifs025', hourly: 'temperature_2m,dew_point_2m,surface_pressure,precipitation,snowfall', forecast_days: 4, timeformat: 'unixtime' };
+  const q = { latitude: LAT, longitude: LON, models: 'ecmwf_ifs025', hourly: 'temperature_2m,dew_point_2m,surface_pressure,precipitation,snowfall', forecast_days: 5, timeformat: 'unixtime', timezone: TZ };
   let d = null;
   try { d = process.env.PREV_DET ? JSON.parse(fs.readFileSync(process.env.PREV_DET, 'utf8')) : await bajar(`https://single-runs-api.open-meteo.com/v1/forecast?${new URLSearchParams({ ...q, run: new Date(pasada * 1000).toISOString().slice(0, 16) })}`); }
   catch (e) { detFallo = `pasada suelta: ${e.message}`; console.log(`ECMWF HRES, pasada suelta: ${e.message}`); }
   // Si esa API falla y la última determinista es justo la de los escenarios, vale la normal: es la misma pasada
+  let normal = null;   // la de la API normal (desde las 0 h de hoy): antes de la pasada guarda la determinista anterior
+  const pedirNormal = async () => (normal ??= await bajar(`https://api.open-meteo.com/v1/forecast?${new URLSearchParams(q)}`));
   if (!d?.hourly && ultima === pasada) {
-    try { d = await bajar(`https://api.open-meteo.com/v1/forecast?${new URLSearchParams(q)}`); detFallo = null; }
+    try { d = await pedirNormal(); detFallo = null; }
     catch (e) { detFallo += ` · normal: ${e.message}`; }
   }
-  const h = d?.hourly;
-  if (!h?.precipitation?.some(x => x !== null)) { detFallo ??= 'sin datos'; return null; }
+  if (!d?.hourly?.precipitation?.some(x => x !== null)) { detFallo ??= 'sin datos'; return null; }
   detFallo = null;
+  // Hoy se pinta desde las 0 h (lo pidió él, 17/12/2026), y la pasada suelta empieza a su hora, sin lluvia en la primera:
+  // hasta su hora va la determinista anterior, la que guarda la API normal (lo eligió él; es lo mismo que hace Open-Meteo
+  // con los 51 escenarios en esas horas). Si no se puede bajar, la línea de hoy no sale entera y no se pinta
+  if (!process.env.PREV_DET) await pedirNormal().catch(e => console.log(`ECMWF HRES, la anterior para la madrugada: ${e.message}`));
+  const V = ['temperature_2m', 'dew_point_2m', 'surface_pressure', 'precipitation', 'snowfall'], filas = new Map();
+  for (const [x, antes] of [[normal?.hourly, true], [d.hourly, false]]) {
+    if (x?.time) x.time.forEach((t, i) => { if (antes ? t <= pasada : t > pasada || !filas.has(t)) filas.set(t, V.map(k => x[k]?.[i] ?? null)); });
+  }
+  const ts = [...filas.keys()].sort((a, z) => a - z), col = k => ts.map(t => filas.get(t)[V.indexOf(k)]);
+  const h = { time: ts, ...Object.fromEntries(V.map(k => [k, col(k)])) };
   const t = h.temperature_2m, sn = h.snowfall;
   const tw = t.map((x, i) => (sn[i] > 0 && x !== null ? (h.dew_point_2m[i] === null || h.surface_pressure[i] === null ? x : S.bulboHumedo(x, Math.min(h.dew_point_2m[i], x), h.surface_pressure[i])) : null));
   const suelo = S.nieveEnSuelo(h.time, t, sn, h.precipitation, { tw, inicio: previa });
@@ -264,7 +275,9 @@ async function ensemble(S, pasada, ultima) {
   const vars = ['temperature_2m', 'dew_point_2m', 'precipitation', 'snowfall', 'wind_gusts_10m', 'wind_direction_10m', 'surface_pressure',
     ...ENS_NIV.flatMap(p => [`temperature_${p}hPa`, `relative_humidity_${p}hPa`, `geopotential_height_${p}hPa`])];
   const d = await pedir('ECMWF ENS', `https://ensemble-api.open-meteo.com/v1/ensemble?${new URLSearchParams({ latitude: LAT, longitude: LON,
-    models: 'ecmwf_ifs025', hourly: vars.join(','), forecast_days: 4, timeformat: 'unixtime' })}`, 'PREV_ENS');
+    // Con la zona de España empieza a las 0 h de hoy, también en verano: el día de hoy, entero (17/12/2026). 5 días: con 4
+    // acabaría a las 23 h del cuarto, y a ese le faltaría su última hora
+    models: 'ecmwf_ifs025', hourly: vars.join(','), forecast_days: 5, timeformat: 'unixtime', timezone: TZ })}`, 'PREV_ENS');
   if (!d) return null;
   const h = d.hourly, elev = d.elevation;
   const suf = ['', ...Array.from({ length: 50 }, (_, i) => `_member${String(i + 1).padStart(2, '0')}`)].filter(m => h[`precipitation${m}`]);
@@ -866,6 +879,16 @@ async function main() {
         temp.entero = true;
       }
       if (fija && D.fecha === hoy) { r.tmin = fija.tmin; r.tmax = fija.tmax; r.helada = nivHelada(r.tmin); Object.assign(temp, fija.temp); }
+      // Hoy, los escenarios de lluvia y nieve empiezan a las 0 h aunque sea mediodía (lo pidió él, 17/12/2026: si no, parece
+      // que no ha llovido cuando ha llovido por la mañana), y la lluvia y la nieve de la tabla son las del día entero
+      // (ens_dia), como la mínima y la máxima. El cielo, los textos y lo demás siguen con lo que queda de día (ens)
+      const tsDia = [];
+      if (ens && D.fecha === hoy) {
+        const t0 = Date.parse(`${D.fecha}T00:00Z`) / 1000;
+        for (let t = t0 - 3 * 3600; t < t0 + 25 * 3600; t += 3600) if (dia(t * 1000) === D.fecha) tsDia.push(t);
+      }
+      const eDia = tsDia.length > hs.length ? ens(tsDia) : null;
+      const escDe = eDia ? tsDia : hs.map(h => h.ts);
       const tor = x => (x.sondeo >= 1 ? 1 : 0) + (x.rayos > 0 ? 1 : 0);
       // Hora (de España) en que empieza a llover o nevar, si empieza ya avanzado el periodo (2 h o más después de su
       // comienzo): «desde las 20 h, aprox.», para que no se lea «lluvia» en todo el día
@@ -876,7 +899,8 @@ async function main() {
         return hr - Math.min(...f.map(h => h.hr)) >= 2 ? { hora: hr, nieve: ini.nieve } : null;
       };
       return { fecha: D.fecha, desde: Math.min(...hs.map(h => h.hr)), ...r, temp,
-        ...(r.ens ? (e => (e ? { esc: e } : {}))(ens.escenarios(hs.map(h => h.ts))) : {}),
+        ...(eDia ? { ens_dia: eDia } : {}),
+        ...(r.ens ? (e => (e ? { esc: e } : {}))(ens.escenarios(escDe) || (eDia ? ens.escenarios(hs.map(h => h.ts)) : null)) : {}),
         cielo: cieloDelDia(D, nub, r.ens, tor(r), r.viento), empieza: empieza(hs), ambiente: ambiente(hs, nub),
         // El cielo por la mañana (8 a 14 h) y por la tarde (14 a 20 h), para la cabecera de la tabla; hoy, solo lo que
         // queda (si quedan 2 horas o más de esa mitad)
