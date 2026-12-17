@@ -11,8 +11,11 @@
  *      si falla o no llega, ECMWF ENS), ECMWF ENS (51), los dos, o los tres (y GFS ENS, 31; los de Open-Meteo, cada
  *      sitio como mucho cada 3 h). Con varios, avisa si cualquiera llega al umbral.
  *
- * Avisa la primera vez que un día llega al umbral de esa persona y otra vez solo si ese día empeora (nieve: otra
- * si llega al 80 %). Con «silencio de noche», de 23 a 8 h llegan sin sonido.
+ * Avisa cuando un día llega al umbral de esa persona, y lo repite en cada pasada nueva de los modelos mientras siga
+ * llegando (lo pidió él el 17/12/2026: antes solo se repetía si empeoraba); y, dentro de una misma pasada, si empeora
+ * (nieve: si llega al 80 %). Pasadas: rayos, la del HARMONIE; nieve con PE-AROME, la suya; lo de Open-Meteo (AROME,
+ * ARPEGE, ECMWF ENS, GFS ENS), por tramos de 6 h (las de 00, 06, 12 y 18 UTC, que llegan unas 4 h después): como mucho
+ * cuatro veces al día cada cosa. Con «silencio de noche», de 23 a 8 h llegan sin sonido.
  *
  * Enlazar: el panel abre t.me/<bot>?start=<código de esa persona>; al pulsar «Iniciar», el bot recibe
  * «/start <código>» y aquí (getUpdates) se apunta su chat. «/parar» lo desenlaza. Cada chat, con un solo código: el
@@ -55,6 +58,9 @@ const horaDe = ms => Number(new Intl.DateTimeFormat('es-ES', { timeZone: TZ, hou
 const hhmm = ms => new Intl.DateTimeFormat('es-ES', { timeZone: TZ, hour: '2-digit', minute: '2-digit' }).format(ms);
 const nombreDia = d => new Intl.DateTimeFormat('es-ES', { timeZone: 'UTC', weekday: 'short', day: 'numeric', month: 'short' })
   .format(Date.parse(`${d}T12:00:00Z`)).replace(',', '');
+/* La pasada de los modelos de Open-Meteo de la que salen los datos de ahora, por tramos de 6 h: la de 00, 06, 12 o 18
+ * UTC, que llega unas 4 h después («2026-12-17T06»). Para repetir los avisos en cada pasada nueva. */
+const pasada6h = ms => { const t = new Date(ms - 4 * H); return `${t.toISOString().slice(0, 11)}${String(Math.floor(t.getUTCHours() / 6) * 6).padStart(2, '0')}`; };
 const diaSiguiente = d => new Date(Date.parse(`${d}T12:00:00Z`) + 24 * H).toISOString().slice(0, 10);
 const f0 = x => Math.round(x).toLocaleString('es-ES');
 const f1 = x => x.toFixed(1).replace('.', ',');
@@ -417,15 +423,18 @@ async function main() {
   for (const x of quienes) {
     const { c, p } = x, r = calc[clave(c.lugar)] || {}, lugar = esc(c.lugar.nombre);
     p.tormenta ||= {}; p.rayos ||= {}; p.nieve ||= {};
-    for (const a of [p.tormenta, p.rayos, p.nieve]) for (const d of Object.keys(a)) if (d < hoy) delete a[d];
+    // De qué pasada de los modelos salió lo último avisado de cada día: con una pasada nueva, se repite.
+    const pas = (p.pasadas ||= {}); pas.tormenta ||= {}; pas.rayos ||= {}; pas.nieve ||= {};
+    for (const a of [p.tormenta, p.rayos, p.nieve, pas.tormenta, pas.rayos, pas.nieve]) for (const d of Object.keys(a)) if (d < hoy) delete a[d];
+    const p6 = pasada6h(ahora);
     const msjs = [];
     const dias = [[hoy, 'Hoy'], [manana, 'Mañana']];
     const sondeos = sondeosDe(c, r.tormenta);
     if (c.activo && c.tormenta.on && sondeos.length) {
       const peor = d => Math.max(0, ...sondeos.map(([, t]) => (t[d] ? t[d].max : 0)));
-      const sube = dias.filter(([d]) => peor(d) >= c.tormenta.nivel && peor(d) > (p.tormenta[d] || 0));
+      const sube = dias.filter(([d]) => peor(d) >= c.tormenta.nivel && (peor(d) > (p.tormenta[d] || 0) || pas.tormenta[d] !== p6));
       if (sube.length) {
-        for (const [d] of sube) p.tormenta[d] = peor(d);
+        for (const [d] of sube) { p.tormenta[d] = peor(d); pas.tormenta[d] = p6; }
         const conNombre = sondeos.length > 1 || sondeos[0][0] !== 'AROME';
         msjs.push(`⛈️ <b>Riesgo de tormenta en ${lugar}</b> (sondeo de ${sondeos.map(([n]) => n.split(' ')[0]).join(' y ')})\n` +
           sondeos.flatMap(([n, t]) => dias.filter(([d]) => t[d] && t[d].max >= c.tormenta.nivel)
@@ -435,9 +444,9 @@ async function main() {
     }
     if (c.activo && c.rayos.on && r.rayos) {
       const k = d => Math.max(r.rayos[d].h1.k, r.rayos[d].h3.k);
-      const sube = dias.filter(([d]) => k(d) >= c.rayos.tramo && k(d) > (p.rayos[d] || 0));
+      const sube = dias.filter(([d]) => k(d) >= c.rayos.tramo && (k(d) > (p.rayos[d] || 0) || pas.rayos[d] !== hr.ind.pasada));
       if (sube.length) {
-        for (const [d] of sube) p.rayos[d] = k(d);
+        for (const [d] of sube) { p.rayos[d] = k(d); pas.rayos[d] = hr.ind.pasada; }
         msjs.push(`⚡ <b>Rayos previstos en ${lugar}</b> (HARMONIE-AROME de AEMET)\n` +
           dias.filter(([d]) => k(d) >= c.rayos.tramo).map(([d, e]) => lineaRayos(d, e, r.rayos[d], hr.ind)).join('\n') +
           `\n<i>Pasada de las ${hhmm(Date.parse(hr.ind.pasada))}. En cada punto, lo máximo de unos 30 km alrededor.</i>`);
@@ -447,8 +456,9 @@ async function main() {
     if (c.activo && c.nieve.on && nieves.length) {
       const textos = nieves.map(([id, n]) => textoNieve(n, c.nieve.cm, ENS[id]));
       const prob = Math.max(...textos.map(t => t.prob)), d = nieves[0][1].dia, antes = p.nieve[d] || 0;
-      if (prob >= c.nieve.prob && (!antes || (antes < 80 && prob >= 80))) {
-        p.nieve[d] = prob;
+      const pasN = nieves.map(([, n]) => n.pasada || p6).join('+');   // la del PE-AROME, o el tramo de 6 h
+      if (prob >= c.nieve.prob && (!antes || (antes < 80 && prob >= 80) || pas.nieve[d] !== pasN)) {
+        p.nieve[d] = prob; pas.nieve[d] = pasN;
         const respaldo = r.nieve.motivo && (c.nieve.modelo || 'pearome') !== 'ecmwf' ? `\n<i>El PE-AROME ${r.nieve.motivo}${(c.nieve.modelo || 'pearome') === 'pearome' ? ': va con el ECMWF ENS' : ''}.</i>` : '';
         msjs.push(`❄️ <b>Nieve que cuaja en ${lugar} mañana, ${nombreDia(d)}</b>\n${textos.map(t => t.texto).join('\n')}${respaldo}`);
       }
