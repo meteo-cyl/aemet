@@ -95,6 +95,9 @@ def fecha10(f):
     return d.replace(tzinfo=timezone.utc)
 
 
+ALTITUDES = {}   # IDEMA -> altitud (m), del diezminutal de OpenData (17/12/2026); sin clave, la ficha la saca del relieve
+
+
 def diezminutal():
     """{IDEMA: [(datetime UTC, {t, hr, vv, racha, dv, p}), …]} de la última hora, en orden; o {} si no se puede."""
     clave = os.environ.get("AEMET_API_KEY", "").strip()
@@ -116,6 +119,11 @@ def diezminutal():
         return {}
     por = {}
     for fila in filas:
+        # Altitud de la estación (m), la de AEMET. No se ha visto el fichero con la clave: se prueban los nombres
+        # posibles y el registro dice cuántas salen (si ninguna, la ficha del visor la saca del relieve, con «≈»).
+        alt = next((num(fila.get(k)) for k in ("ALT", "alt", "ALTITUD", "altitud") if num(fila.get(k)) is not None), None)
+        if fila.get("IDEMA") and alt is not None:
+            ALTITUDES[fila["IDEMA"]] = alt
         idema, cuando = fila.get("IDEMA"), fecha10(str(fila.get("Fecha") or ""))
         if not idema or not cuando:
             continue
@@ -129,7 +137,8 @@ def diezminutal():
             por.setdefault(idema, []).append((cuando, v))
     for lista in por.values():
         lista.sort(key=lambda x: x[0])
-    print(f"AEMET cada 10 min: {sum(len(x) for x in por.values())} datos de {len(por)} estaciones")
+    print(f"AEMET cada 10 min: {sum(len(x) for x in por.values())} datos de {len(por)} estaciones, {len(ALTITUDES)} con altitud"
+          + ("" if ALTITUDES else f" (campos: {sorted(filas[0])[:40] if filas else []})"))
     return por
 
 
@@ -205,7 +214,7 @@ def main():
         else:
             phoy = e["dias"].get(ahora.astimezone(comun.HORA_LOCAL).strftime("%Y%m%d"), {}).get("pre-0024")
         fila = {
-            "id": e["id"], "nombre": e["nombre"], "lat": e["lat"], "lon": e["lon"], "alt": None, "prov": prov,
+            "id": e["id"], "nombre": e["nombre"], "lat": e["lat"], "lon": e["lon"], "alt": ALTITUDES.get(e["id"]), "prov": prov,
             "hora": ultima,
             "t": act.get("temp"),
             "tmax": hoy.get("tmax"), "tmin": hoy.get("tmin"),
