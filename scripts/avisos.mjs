@@ -51,6 +51,9 @@ const ENS_ID = { ecmwf: 'ecmwf_ifs025', gfs: 'gfs_seamless' };
 const ENS_DE = { pearome: ['pearome'], ecmwf: ['ecmwf'], ambos: ['pearome', 'ecmwf'], todos: ['pearome', 'ecmwf', 'gfs'] };
 const MODELOS = { arome: ['AROME', 'meteofrance_arome_france'], arpege: ['ARPEGE', 'meteofrance_arpege_europe'] };
 const NIVELES = ['', 'TSTM (tormentas no severas)', '1/5 MRGL (riesgo marginal)', '2/5 SLGT (riesgo leve)', '3/5 ENH (riesgo aumentado)', '4/5 MDT (riesgo moderado)', '5/5 HIGH (riesgo alto)'];
+/* Las mismas categorías para el aviso: el código y el nombre en inglés del SPC (como en el visor) y la traducción. */
+const CATEGORIAS = ['', ['TSTM', 'General Thunderstorms', 'Tormentas no severas'], ['1/5 MRGL', 'Marginal', 'Riesgo marginal'],
+  ['2/5 SLGT', 'Slight', 'Riesgo leve'], ['3/5 ENH', 'Enhanced', 'Riesgo aumentado'], ['4/5 MDT', 'Moderate', 'Riesgo moderado'], ['5/5 HIGH', 'High', 'Riesgo alto']];
 
 const TZ = 'Europe/Madrid';
 const dia = ms => new Intl.DateTimeFormat('en-CA', { timeZone: TZ, year: 'numeric', month: '2-digit', day: '2-digit' }).format(ms);
@@ -145,7 +148,7 @@ async function tormentaEn(lugar, cache, ahora, modelo) {
     cache[`tormenta_${modelo}`] = { mirado: ahora, dias: null };
     return null;
   }
-  const hoy = dia(ahora), dias = { [hoy]: { max: 0, horas: [], cape: 0 }, [diaSiguiente(hoy)]: { max: 0, horas: [], cape: 0 } };
+  const hoy = dia(ahora), dias = { [hoy]: { max: 0, horas: [], cape: 0, scp: 0 }, [diaSiguiente(hoy)]: { max: 0, horas: [], cape: 0, scp: 0 } };
   hh.time.forEach((s, i) => {
     const x = dias[dia(s * 1000)];
     if (!x) return;
@@ -155,6 +158,7 @@ async function tormentaEn(lugar, cache, ahora, modelo) {
     const n = ind.peligro.n, hr = horaDe(s * 1000);
     if (n > x.max) { x.max = n; x.horas = [hr]; } else if (n && n === x.max) x.horas.push(hr);
     x.cape = Math.max(x.cape, Math.round(ind.mu.cape || 0));
+    x.scp = Math.max(x.scp, ind.scp || 0);
   });
   cache[`tormenta_${modelo}`] = { mirado: ahora, dias };
   return dias;
@@ -259,6 +263,12 @@ async function nieveEnsemble(lugar, cache, ahora, id) {
 /* ---------------------------------------------------------------- textos */
 function lineaTormenta(d, etiqueta, x, modelo = '') {
   return `${modelo ? `<b>${modelo}</b> · ` : ''}<b>${etiqueta}, ${nombreDia(d)}:</b> ${x.max ? `${NIVELES[x.max]}, ${tramos(x.horas)}${x.cape >= 50 ? `; CAPE hasta ${f0(x.cape)} J/kg` : ''}` : 'sin riesgo'}.`;
+}
+/* Un día del aviso de tormenta, en líneas: cuándo, la categoría en inglés y en español, la CAPE y el SCP. */
+function bloqueTormenta(d, etiqueta, x, modelo = '') {
+  const [cod, en, es] = CATEGORIAS[x.max];
+  return [`${modelo ? `<b>${modelo}</b> · ` : ''}<b>${etiqueta}, ${nombreDia(d)}</b>, ${tramos(x.horas)}`, `<b>${cod} (${en})</b>`, es,
+    x.cape >= 50 ? `CAPE hasta ${f0(x.cape)} J/kg` : '', x.scp != null ? `Índice SCP: ${f1(x.scp).replace(/,0$/, '')}` : ''].filter(Boolean).join('\n');
 }
 function lineaRayos(d, etiqueta, x, ind) {
   const partes = [['en 1 h', x.h1], ['en 3 h', x.h3]].filter(([, y]) => y.k)
@@ -436,10 +446,10 @@ async function main() {
       if (sube.length) {
         for (const [d] of sube) { p.tormenta[d] = peor(d); pas.tormenta[d] = p6; }
         const conNombre = sondeos.length > 1 || sondeos[0][0] !== 'AROME';
-        msjs.push(`⛈️ <b>Riesgo de tormenta en ${lugar}</b> (sondeo de ${sondeos.map(([n]) => n.split(' ')[0]).join(' y ')})\n` +
+        msjs.push(`⛈️ <b>Riesgo de tormenta en ${lugar}</b>, ${sondeos.length > 1 ? 'sondeos' : 'sondeo'} ${sondeos.map(([n]) => n.split(' ')[0]).join(' y ')}\n\n` +
           sondeos.flatMap(([n, t]) => dias.filter(([d]) => t[d] && t[d].max >= c.tormenta.nivel)
-            .map(([d, e]) => lineaTormenta(d, e, t[d], conNombre ? n : ''))).join('\n') +
-          '\n<i>Reglas automáticas del visor sobre el sondeo previsto: orientativo, no es un aviso oficial.</i>');
+            .map(([d, e]) => bloqueTormenta(d, e, t[d], conNombre ? n : ''))).join('\n\n') +
+          '\n\n<i>Reglas automáticas del visor sobre el sondeo previsto: orientativo, no es un aviso oficial.</i>');
       }
     }
     if (c.activo && c.rayos.on && r.rayos) {
