@@ -623,36 +623,42 @@ async function main() {
     const msjs = [];
     const dias = [[hoy, 'Hoy'], [manana, 'Mañana']];
     const sondeos = sondeosDe(c, r.tormenta);
+    /* El aviso de tormenta (texto, imagen del sondeo y enlace) con los días que llegan a umbral; null si ninguno. */
+    const avisoTormenta = async umbral => {
+      const conNombre = sondeos.length > 1 || sondeos[0][0] !== 'AROME';
+      const bloques = sondeos.flatMap(([n, t]) => dias.filter(([d]) => t[d] && t[d].max >= umbral).map(([d, e]) => [n, d, e, t[d]]));
+      if (!bloques.length) return null;
+      // La imagen y el enlace: el bloque más severo (categoría y, a igualdad, CAPE MU de su hora pico; el primero si empatan).
+      const [nP, dP, , xP] = bloques.reduce((a, b) => ((b[3].picoN || 0) > (a[3].picoN || 0) || ((b[3].picoN || 0) === (a[3].picoN || 0) && (b[3].picoCape || 0) > (a[3].picoCape || 0)) ? b : a));
+      const mP = nP.split(' ')[0].toLowerCase();
+      let foto = null, tP = xP.pico;
+      const kP = t => `${mP}|${c.lugar.lat},${c.lugar.lon}|${t}`;
+      const quiereFoto = c.tormenta.imagen !== false;   // la casilla «con la imagen del sondeo» del panel (antes no había: sí)
+      if (quiereFoto && tP && !PICOS.has(kP(tP))) {   // lo guardado de otra pasada del script (menos de 1 h): se vuelve a mirar
+        try { const nd = await tormentaEn(c.lugar, estado.sitios[clave(c.lugar)] || {}, ahora, mP, true); if (nd?.[dP]?.pico) tP = nd[dP].pico; } catch { /* sin imagen */ }
+      }
+      if (quiereFoto && tP && PICOS.has(kP(tP))) {
+        if (!fotos.has(kP(tP))) {
+          const pico = PICOS.get(kP(tP)), [cod, en, es] = CATEGORIAS[pico.ind.peligro.n];
+          let png = null;
+          try { png = imagenSondeo(pico, `${c.lugar.nombre} · ${mP.toUpperCase()} · ${nombreDia(dP)}, ${horaDe(tP * 1000)} h`, `${cod} (${en}) · ${es}`); }
+          catch (e) { console.log(`Avisos: no se ha podido dibujar el sondeo (${e.message})`); }
+          fotos.set(kP(tP), png);
+        }
+        foto = fotos.get(kP(tP));
+      }
+      return { foto, texto: `⛈️ <b>Riesgo de tormenta en ${lugar}</b>, ${sondeos.length > 1 ? 'sondeos' : 'sondeo'} ${sondeos.map(([n]) => n.split(' ')[0]).join(' y ')}\n\n` +
+        bloques.map(([n, d, e, x]) => bloqueTormenta(d, e, x, conNombre ? n : '')).join('\n\n') +
+        '\n\n<i>Reglas automáticas del visor sobre el sondeo previsto: orientativo, no es un aviso oficial.</i>' +
+        `\n\n🔗 <a href="${esc(enlaceSondeo(c.lugar, mP, tP))}">Ver el sondeo en el visor</a>` };
+    };
     if (c.activo && c.tormenta.on && sondeos.length) {
       const peor = d => Math.max(0, ...sondeos.map(([, t]) => (t[d] ? t[d].max : 0)));
       const sube = dias.filter(([d]) => peor(d) >= c.tormenta.nivel && (peor(d) > (p.tormenta[d] || 0) || pas.tormenta[d] !== p6));
       if (sube.length) {
         for (const [d] of sube) { p.tormenta[d] = peor(d); pas.tormenta[d] = p6; }
-        const conNombre = sondeos.length > 1 || sondeos[0][0] !== 'AROME';
-        const bloques = sondeos.flatMap(([n, t]) => dias.filter(([d]) => t[d] && t[d].max >= c.tormenta.nivel).map(([d, e]) => [n, d, e, t[d]]));
-        // La imagen y el enlace: el bloque más severo (categoría y, a igualdad, CAPE MU de su hora pico; el primero si empatan).
-        const [nP, dP, , xP] = bloques.reduce((a, b) => ((b[3].picoN || 0) > (a[3].picoN || 0) || ((b[3].picoN || 0) === (a[3].picoN || 0) && (b[3].picoCape || 0) > (a[3].picoCape || 0)) ? b : a));
-        const mP = nP.split(' ')[0].toLowerCase();
-        let foto = null, tP = xP.pico;
-        const kP = t => `${mP}|${c.lugar.lat},${c.lugar.lon}|${t}`;
-        const quiereFoto = c.tormenta.imagen !== false;   // la casilla «con la imagen del sondeo» del panel (antes no había: sí)
-        if (quiereFoto && tP && !PICOS.has(kP(tP))) {   // lo guardado de otra pasada del script (menos de 1 h): se vuelve a mirar
-          try { const nd = await tormentaEn(c.lugar, estado.sitios[clave(c.lugar)] || {}, ahora, mP, true); if (nd?.[dP]?.pico) tP = nd[dP].pico; } catch { /* sin imagen */ }
-        }
-        if (quiereFoto && tP && PICOS.has(kP(tP))) {
-          if (!fotos.has(kP(tP))) {
-            const pico = PICOS.get(kP(tP)), [cod, en, es] = CATEGORIAS[pico.ind.peligro.n];
-            let png = null;
-            try { png = imagenSondeo(pico, `${c.lugar.nombre} · ${mP.toUpperCase()} · ${nombreDia(dP)}, ${horaDe(tP * 1000)} h`, `${cod} (${en}) · ${es}`); }
-            catch (e) { console.log(`Avisos: no se ha podido dibujar el sondeo (${e.message})`); }
-            fotos.set(kP(tP), png);
-          }
-          foto = fotos.get(kP(tP));
-        }
-        msjs.push({ foto, texto: `⛈️ <b>Riesgo de tormenta en ${lugar}</b>, ${sondeos.length > 1 ? 'sondeos' : 'sondeo'} ${sondeos.map(([n]) => n.split(' ')[0]).join(' y ')}\n\n` +
-          bloques.map(([n, d, e, x]) => bloqueTormenta(d, e, x, conNombre ? n : '')).join('\n\n') +
-          '\n\n<i>Reglas automáticas del visor sobre el sondeo previsto: orientativo, no es un aviso oficial.</i>' +
-          `\n\n🔗 <a href="${esc(enlaceSondeo(c.lugar, mP, tP))}">Ver el sondeo en el visor</a>` });
+        const m = await avisoTormenta(c.tormenta.nivel);
+        if (m) msjs.push(m);
       }
     }
     if (c.activo && c.rayos.on && r.rayos) {
@@ -687,10 +693,12 @@ async function main() {
         (nieves.length ? nieves.map(([id, n]) => `❄️ Mañana: ${textoNieve(n, c.nieve.cm, ENS[id]).texto}\n`).join('') : '❄️ Nieve: no se ha podido mirar (o los ensembles aún no llegan a mañana).\n') +
         (r.nieve?.motivo && c.nieve.modelo !== 'ecmwf' ? `<i>El PE-AROME ${r.nieve.motivo}.</i>\n` : '') +
         `Tus avisos:\n${c.activo ? resumenConfig(c) : '⏸️ en pausa'}`);
+      // Y, si hay algo de riesgo de tormenta (TSTM o más), el aviso tal cual llegaría, con su imagen y su enlace.
+      if (sondeos.length) { const m = await avisoTormenta(1); if (m) msjs.push({ ...m, prueba: true }); }
     }
     for (const m of msjs) {
       const t = typeof m === 'string' ? m : m.texto, foto = typeof m === 'string' ? null : m.foto;
-      try { await mandar(x.chat, t, c.noche && noche && !t.startsWith('🔔'), foto); mandados++; } catch (e) {
+      try { await mandar(x.chat, t, c.noche && noche && !t.startsWith('🔔') && !m.prueba, foto); mandados++; } catch (e) {
         if (e.codigo === 403) { delete estado.enlaces[x.k]; break; }   // ha bloqueado al bot
         throw e;
       }
