@@ -800,7 +800,7 @@ async function toca() {
   const antes = await bajar(PUBLICADO).catch(() => null);
   // Recién pasada la medianoche, siempre: la temperatura del día que empieza se calcula entonces y ya no cambia
   const edad = antes ? Date.now() - Date.parse(antes.generado) : Infinity;
-  if (!antes || antes.version !== VERSION || antes.incompleta || antes.corta || !(antes.dias?.length >= 3) || dia(Date.parse(antes.generado)) !== dia(Date.now()) || edad >= MAXIMO) return true;
+  if (!antes || antes.version !== VERSION || antes.incompleta || antes.corta || !antes.ensemble || !(antes.dias?.length >= 3) || dia(Date.parse(antes.generado)) !== dia(Date.now()) || edad >= MAXIMO) return true;
   const eu = await pasadaEuropeo();
   if (eu && eu.pasada > (antes.europeo ?? 0)) {
     const ha = Date.parse((await bajar(`${HRAYOS}/indice.json`).catch(() => null))?.pasada) / 1000;   // NaN si no se puede mirar
@@ -825,6 +825,9 @@ async function main() {
   const [ar, ap] = [await horas(S, MODELOS[0]), await horas(S, MODELOS[1])], ry = await rayos();
   const nie = await niebla(ahora).catch(e => { console.log(`Niebla: ${e.message}`); return null; });
   const tc = await temperaturas(), ens = await ensemble(S, ensPasada, europeo);
+  // Sin los escenarios del europeo no se publica nunca: se deja la que había y se prueba otra vez en el pase siguiente
+  // (10 min). El 18/12/2026 a las 11:10 UTC no llegó y salió una sin escenarios ni gráficas (lo pidió él)
+  if (!ens) throw new Error('no ha llegado el ensemble del europeo: se deja la publicada');
   // Los días con precipitación no hay niebla que valga (lo pidió él, 14/12/2026): la niebla, solo con tiempo estable (la
   // presión ya cuenta en su porcentaje). Fuera el porcentaje de todo el día, y con él los iconos y los textos
   if (ens) for (const x of nie || []) {
