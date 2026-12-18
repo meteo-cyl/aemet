@@ -281,6 +281,12 @@ function textoNieve(n, cm, nombre) {
   return { prob, texto: `<b>${nombre}</b>: <b>${f0(prob)} %</b> de ${cm} cm o más (${si} de ${n.vals.length} escenarios); ` +
     `lo normal, ${f1(orden[Math.floor(orden.length / 2)])} cm; el que más, ${f1(orden[orden.length - 1])} cm.` };
 }
+/* Un ensemble del aviso de nieve, en líneas: la probabilidad, cuántos escenarios, lo normal y el que más. */
+function bloqueNieve(n, cm, nombre = '') {
+  const si = n.vals.filter(v => v >= cm).length, orden = [...n.vals].sort((a, z) => a - z);
+  return [nombre ? `<b>${nombre}</b>` : '', `<b>${f0(100 * si / n.vals.length)} %</b> de ${cm} cm o más`, `${si} de ${n.vals.length} escenarios`,
+    `Lo normal: ${f1(orden[Math.floor(orden.length / 2)])} cm`, `El que más: ${f1(orden[orden.length - 1])} cm`].filter(Boolean).join('\n');
+}
 const TXT_ENS = { pearome: 'con el PE-AROME (o el ECMWF ENS si falla)', ecmwf: 'con el ECMWF ENS', ambos: 'con el PE-AROME y el ECMWF ENS', todos: 'con PE-AROME, ECMWF ENS y GFS ENS' };
 /* Los ensembles de nieve que valen para una persona: [[id, n], …] según lo que eligió y lo que hay en su sitio. */
 function nievesDe(c, nv) {
@@ -469,8 +475,9 @@ async function main() {
       const pasN = nieves.map(([, n]) => n.pasada || p6).join('+');   // la del PE-AROME, o el tramo de 6 h
       if (prob >= c.nieve.prob && (!antes || (antes < 80 && prob >= 80) || pas.nieve[d] !== pasN)) {
         p.nieve[d] = prob; pas.nieve[d] = pasN;
-        const respaldo = r.nieve.motivo && (c.nieve.modelo || 'pearome') !== 'ecmwf' ? `\n<i>El PE-AROME ${r.nieve.motivo}${(c.nieve.modelo || 'pearome') === 'pearome' ? ': va con el ECMWF ENS' : ''}.</i>` : '';
-        msjs.push(`❄️ <b>Nieve que cuaja en ${lugar} mañana, ${nombreDia(d)}</b>\n${textos.map(t => t.texto).join('\n')}${respaldo}`);
+        const respaldo = r.nieve.motivo && (c.nieve.modelo || 'pearome') !== 'ecmwf' ? `\n\n<i>El PE-AROME ${r.nieve.motivo}${(c.nieve.modelo || 'pearome') === 'pearome' ? ': va con el ECMWF ENS' : ''}.</i>` : '';
+        msjs.push(`❄️ <b>Nieve que cuaja en ${lugar}</b>, ${nieves.map(([id]) => ENS[id]).join(' y ')}\n\n<b>Mañana, ${nombreDia(d)}</b>${nieves.length > 1 ? '\n\n' : '\n'}` +
+          nieves.map(([id, n]) => bloqueNieve(n, c.nieve.cm, nieves.length > 1 ? ENS[id] : '')).join('\n\n') + respaldo);
       }
     }
     // «Mandarme una prueba» del panel: cómo está ahora todo, pase o no de los umbrales.
