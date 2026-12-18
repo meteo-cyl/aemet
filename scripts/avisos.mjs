@@ -33,6 +33,8 @@
  */
 import fs from 'node:fs';
 import vm from 'node:vm';
+import { createRequire } from 'node:module';
+import { execFileSync } from 'node:child_process';
 import zlib from 'node:zlib';
 import crypto from 'node:crypto';
 
@@ -41,6 +43,8 @@ const DIR = process.env.AVISOS_DIR || '/tmp/avisos';
 const TOKEN = process.env.TELEGRAM_TOKEN || '';
 const PEAROME = process.env.AVISOS_PEAROME || 'https://raw.githubusercontent.com/meteo-cyl/aemet/pearome/datos/pearome';
 const HRAYOS = process.env.AVISOS_HRAYOS || 'https://raw.githubusercontent.com/meteo-cyl/aemet/hrayos/datos/hrayos';   // o una carpeta, para probar
+const VISOR = process.env.AVISOS_VISOR || 'https://rainwatchers.es/visorcyl/';   // el enlace al sondeo de los avisos de tormenta
+const NPM = process.env.AVISOS_NPM || '/tmp/avisos_npm';   // @napi-rs/canvas, para la imagen del sondeo (fuera de AVISOS_DIR: eso se sube al hosting)
 const MAX_SITIOS = 15;   // sitios distintos que se miran (Open-Meteo, una vez por hora cada uno)
 const H = 3600e3;
 const TODOS = [1000, 950, 925, 900, 850, 800, 750, 700, 650, 600, 550, 500, 450, 400, 350, 300, 250, 200, 150, 100];
@@ -103,24 +107,49 @@ async function telegram(metodo, datos = {}) {
   if (!d.ok) throw Object.assign(new Error(`Telegram ${metodo}: ${r.status}${r.status === 401 ? ' (TELEGRAM_TOKEN no vale)' : ''}`), { codigo: r.status });
   return d.result;
 }
-const mandar = (chat, texto, silencio = false) => (PRUEBA
-  ? (console.log(`\n--- a ${chat}${silencio ? ' (sin sonido)' : ''} ---\n${texto}`), Promise.resolve())
-  : telegram('sendMessage', { chat_id: chat, text: texto, parse_mode: 'HTML', disable_web_page_preview: true, disable_notification: silencio }));
+/* Con foto (PNG): la foto con el texto debajo (pie de foto, como mucho 1024 letras; si no cabe, la foto y luego el texto). */
+async function mandarFoto(chat, foto, pie, silencio) {
+  const f = new FormData();
+  f.append('chat_id', String(chat)); f.append('disable_notification', String(silencio));
+  if (pie) { f.append('caption', pie); f.append('parse_mode', 'HTML'); }
+  f.append('photo', new Blob([foto], { type: 'image/png' }), 'sondeo.png');
+  const r = await fetch(`https://api.telegram.org/bot${TOKEN}/sendPhoto`, { method: 'POST', body: f });
+  const d = await r.json().catch(() => ({}));
+  if (!d.ok) throw Object.assign(new Error(`Telegram sendPhoto: ${r.status}`), { codigo: r.status });
+}
+const cabeDePie = t => t.replace(/<[^>]+>/g, '').replace(/&(amp|lt|gt|quot);/g, '_').length <= 1024;
+let pruebas = 0;
+async function mandar(chat, texto, silencio = false, foto = null) {
+  if (PRUEBA) {
+    let f = '';
+    if (foto) { f = `${DIR}/prueba_sondeo_${++pruebas}.png`; fs.writeFileSync(f, foto); f = ` [imagen: ${f}]`; }
+    console.log(`\n--- a ${chat}${silencio ? ' (sin sonido)' : ''}${f} ---\n${texto}`);
+    return;
+  }
+  if (foto) {
+    try {
+      if (cabeDePie(texto)) return await mandarFoto(chat, foto, texto, silencio);
+      await mandarFoto(chat, foto, '', silencio);
+    } catch (e) { if (e.codigo === 403) throw e; console.log(`Avisos: sin imagen (${e.message})`); }   // si falla la foto, el texto solo
+  }
+  return telegram('sendMessage', { chat_id: chat, text: texto, parse_mode: 'HTML', disable_web_page_preview: true, disable_notification: silencio });
+}
 
 /* ---------------------------------------------------------------- cálculos por sitio */
 let Sondeo = null;
 function cargarSondeo() {
   if (Sondeo) return Sondeo;
-  const ctx = vm.createContext({ console, window: { devicePixelRatio: 1 } });
+  const ctx = vm.createContext({ console, window: { devicePixelRatio: 2 } });   // 2: la imagen del sondeo, más nítida
   vm.runInContext(`${fs.readFileSync(process.env.SONDEO_JS || `${DIR}/sondeo.js`, 'utf8')}\n;globalThis.Sondeo = Sondeo;`, ctx);
   return (Sondeo = ctx.Sondeo);
 }
 
 /* Tormenta en un sitio con un modelo (arome o arpege), hoy y mañana: {fecha: {max, horas, cape}}, o null si el modelo
  * no llega ahí (AROME solo cubre el norte de la Península). Se guarda y se rehace como mucho cada hora. */
-async function tormentaEn(lugar, cache, ahora, modelo) {
+const PICOS = new Map();   // `${modelo}|${lat},${lon}|${t}` -> {perf, ind}: el sondeo de la hora más severa de cada día (para la imagen)
+async function tormentaEn(lugar, cache, ahora, modelo, forzar = false) {
   const guardado = cache[`tormenta_${modelo}`];
-  if (guardado && ahora - guardado.mirado < 55 * 60e3 && !PRUEBA) return guardado.dias;
+  if (guardado && ahora - guardado.mirado < 55 * 60e3 && !PRUEBA && !forzar) return guardado.dias;
   const S = cargarSondeo();
   const niveles = TODOS.flatMap(p => ['temperature', 'dew_point', 'wind_speed', 'wind_direction', 'geopotential_height'].map(v => `${v}_${p}hPa`));
   const q = new URLSearchParams({
@@ -152,11 +181,16 @@ async function tormentaEn(lugar, cache, ahora, modelo) {
   hh.time.forEach((s, i) => {
     const x = dias[dia(s * 1000)];
     if (!x) return;
-    let ind = null;
-    try { ind = S.analizar(S.perfil(hh, i, TODOS, d.elevation)); } catch { /* hora sin perfil */ }
+    let ind = null, perf = null;
+    try { perf = S.perfil(hh, i, TODOS, d.elevation); ind = S.analizar(perf); } catch { /* hora sin perfil */ }
     if (!ind) return;
-    const n = ind.peligro.n, hr = horaDe(s * 1000);
+    const n = ind.peligro.n, hr = horaDe(s * 1000), mu = ind.mu.cape || 0;
     if (n > x.max) { x.max = n; x.horas = [hr]; } else if (n && n === x.max) x.horas.push(hr);
+    // La hora más severa del día (la de la imagen y el enlace): la categoría más alta y, a igualdad, más CAPE MU.
+    if (n && (n > (x.picoN || 0) || (n === x.picoN && mu > x.picoCape))) {
+      x.picoN = n; x.picoCape = mu; x.pico = s;
+      PICOS.set(`${modelo}|${lugar.lat},${lugar.lon}|${s}`, { perf, ind, ctx: { xs: hh.time, i, t2: hh.temperature_2m } });
+    }
     x.cape = Math.max(x.cape, Math.round(ind.mu.cape || 0));
     x.scp = Math.max(x.scp, ind.scp || 0);
   });
@@ -270,6 +304,148 @@ function bloqueTormenta(d, etiqueta, x, modelo = '') {
   return [`${modelo ? `<b>${modelo}</b> · ` : ''}<b>${etiqueta}, ${nombreDia(d)}</b>, ${tramos(x.horas)}`, `<b>${cod} (${en})</b>`, es,
     x.cape >= 50 ? `CAPE hasta ${f0(x.cape)} J/kg` : '', x.scp != null ? `Índice SCP: ${f1(x.scp).replace(/,0$/, '')}` : ''].filter(Boolean).join('\n');
 }
+/* Enlace directo al sondeo del visor en ese sitio, con ese modelo y a esa hora (ver abrirDesdeEnlace en js/prevision.js). */
+const enlaceSondeo = (lugar, modelo, t) => `${VISOR}#sondeo=${lugar.lat},${lugar.lon}&modelo=${modelo}${t ? `&hora=${t}` : ''}&sitio=${encodeURIComponent(lugar.nombre)}`;
+
+/* La imagen del sondeo (PNG): el Skew-T y la hodógrafa del visor (Sondeo.dibujar y Sondeo.hodografa, parcela más
+ * inestable), con un título y unos pocos índices. Se dibuja con @napi-rs/canvas, que se instala en NPM la primera vez
+ * que hace falta; si no se puede, el aviso va sin imagen. */
+let Lienzo = null;
+function cargarLienzo() {
+  if (Lienzo !== null) return Lienzo;
+  const req = createRequire(`${NPM}/x.js`);
+  try { Lienzo = req('@napi-rs/canvas'); } catch {
+    try {
+      execFileSync('npm', ['install', '--no-save', '--no-audit', '--no-fund', '--prefix', NPM, '@napi-rs/canvas@0'], { stdio: 'ignore', timeout: 120e3 });
+      Lienzo = req('@napi-rs/canvas');
+    } catch (e) { console.log(`Avisos: sin imagen del sondeo (${String(e.message).split('\n')[0]})`); Lienzo = false; }
+  }
+  // Una fuente con tildes para todo (la de por defecto puede no tenerlas): DejaVu o Liberation en Linux, Arial en el Mac.
+  if (Lienzo) {
+    for (const [normal, negrita] of [['/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf', '/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf'],
+      ['/usr/share/fonts/truetype/liberation/LiberationSans-Regular.ttf', '/usr/share/fonts/truetype/liberation/LiberationSans-Bold.ttf'],
+      ['/System/Library/Fonts/Supplemental/Arial.ttf', '/System/Library/Fonts/Supplemental/Arial Bold.ttf']]) {
+      if (!fs.existsSync(normal)) continue;
+      for (const nombre of ['sans-serif', 'system-ui']) {
+        Lienzo.GlobalFonts.registerFromPath(normal, nombre);
+        if (fs.existsSync(negrita)) Lienzo.GlobalFonts.registerFromPath(negrita, nombre);
+      }
+      break;
+    }
+  }
+  return Lienzo;
+}
+/* Las tablas de índices del visor (Sondeo.tablas, en HTML) en trozos para dibujarlas: así salen los mismos
+ * parámetros, con los mismos umbrales y colores, que en la página. */
+function trozosTablas(html) {
+  const limpio = t => t.replace(/<[^>]+>/g, '').replace(/&amp;/g, '&').replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/\s+/g, ' ').trim();
+  const re = /<table class="sd-tabla">|<div class="sd-rejilla">|<tr>|<th(?:\s[^>]*)?>([\s\S]*?)<\/th>|<td(?: class="([^"]*)")?>([\s\S]*?)<\/td>|<div class="sd-kv"><span>([\s\S]*?)<\/span><b class="([^"]*)">([\s\S]*?)<\/b><\/div>/g;
+  const trozos = [];
+  let m, t = null;
+  while ((m = re.exec(html))) {
+    if (m[0] === '<table class="sd-tabla">') trozos.push(t = { tabla: true, filas: [] });
+    else if (m[0] === '<div class="sd-rejilla">') trozos.push(t = { tabla: false, kv: [] });
+    else if (m[0] === '<tr>') t.filas.push([]);
+    else if (m[1] !== undefined) t.filas[t.filas.length - 1].push({ txt: limpio(m[1]), th: true, cls: '' });
+    else if (m[3] !== undefined) t.filas[t.filas.length - 1].push({ txt: limpio(m[3]), cls: m[2] || '' });
+    else if (m[4] !== undefined) t.kv.push({ nom: limpio(m[4]), cls: m[5] || '', txt: limpio(m[6]) });
+  }
+  return trozos;
+}
+// Los colores de css/estilo.css del visor (.sd-indices): el punto y el número.
+const PUNTO = { v0: '#5d6d7e', v1: '#2ecc71', v2: '#f1c40f', v3: '#e67e22', v4: '#ff4d4d', t0: '#5d6d7e', t1: '#8fc3f0', t2: '#3b8fd9', t3: '#7b5cd6' };
+const NUMERO = { v1: '#2ecc71', v2: '#f1c40f', v3: '#e67e22', v4: '#ff4d4d', t1: '#8fc3f0', t2: '#6fb0ec', t3: '#a993f0' };
+const NEGRITA = new Set(['v3', 'v4', 't2', 't3']);
+
+function imagenSondeo(pico, titulo, subtitulo) {
+  const L = cargarLienzo();
+  if (!L) return null;
+  const S = cargarSondeo(), dpr = 2, { perf, ind, ctx } = pico, p = ind.peligro;
+  // Un «lienzo» como los del visor: medidas CSS (clientWidth/Height) y el de verdad debajo; sin lectura con el ratón.
+  const lienzo = (W, H) => { const cv = L.createCanvas(W * dpr, H * dpr);
+    return { cv, clientWidth: W, clientHeight: H, _sdActivo: true, getContext: t => cv.getContext(t),
+      get width() { return cv.width; }, set width(v) { cv.width = v; }, get height() { return cv.height; }, set height(v) { cv.height = v; } }; };
+  const SK = [660, 960], HO = 300;
+  const sk = lienzo(...SK), ho = lienzo(HO, HO);
+  S.dibujar(sk, perf, ind, { sombra: true, parcela: 'mu' });
+  S.hodografa(ho, perf, ind);
+  const W = 1320, H = 1090, X = 16 + SK[0] + 16, AN = W - X - 16;   // X, AN: la columna de la derecha
+  const cv = L.createCanvas(W * dpr, H * dpr), c = cv.getContext('2d');
+  c.scale(dpr, dpr);
+  c.fillStyle = '#111'; c.fillRect(0, 0, W, H);
+  c.textBaseline = 'top'; c.textAlign = 'left';
+  c.fillStyle = '#fff'; c.font = 'bold 24px sans-serif'; c.fillText(titulo, 16, 14);
+  c.fillStyle = p.n ? p.color : '#bbb'; c.font = '18px sans-serif'; c.fillText(subtitulo, 16, 48);
+  const Y0 = 86;
+  c.drawImage(sk.cv, 16, Y0, ...SK);
+  c.drawImage(ho.cv, X, Y0, HO, HO);
+
+  // La caja del riesgo, como en el visor (.sd-peligro)
+  const bx = X + HO + 14, bw = W - 16 - bx, by = Y0 + HO / 2 - 60, bh = 120;
+  c.beginPath(); c.roundRect(bx, by, bw, bh, 8);
+  if (p.n) { c.fillStyle = p.color; c.fill(); }
+  c.lineWidth = 2.5; c.strokeStyle = p.oscuro; c.stroke();
+  c.textAlign = 'center'; c.textBaseline = 'middle';
+  c.fillStyle = p.n ? '#555' : '#aaa'; c.font = '12px sans-serif'; c.fillText('RIESGO (CATEGORÍAS DEL SPC)', bx + bw / 2, by + 22);
+  c.fillStyle = p.oscuro; c.font = 'bold 19px sans-serif';
+  if (p.n) {
+    c.fillText(`${p.num ? `Nivel ${p.num} de 5 · ` : ''}${p.codigo}`, bx + bw / 2, by + 50);
+    c.fillText(p.nombre, bx + bw / 2, by + 74);
+    c.fillStyle = '#333'; c.font = '13px sans-serif'; c.fillText(`${p.es}: ${p.desc}`, bx + bw / 2, by + 100);
+  } else c.fillText('Nivel 0 de 5 · sin tormentas', bx + bw / 2, by + 60);
+
+  // Las tablas de índices
+  const FS = 14, FIL = 23;
+  let y = Y0 + HO + 16;
+  const valor = (txt, cls, x, yy) => {   // el número con su color y, delante, el punto
+    c.font = `${NEGRITA.has(cls) ? 'bold ' : ''}${FS}px sans-serif`; c.fillStyle = NUMERO[cls] || '#e8e8e8'; c.textAlign = 'right';
+    c.fillText(txt, x, yy);
+    if (PUNTO[cls]) {
+      c.beginPath(); c.arc(x - c.measureText(txt).width - 9, yy, 4.5, 0, 2 * Math.PI); c.fillStyle = PUNTO[cls]; c.fill();
+      c.lineWidth = 1; c.strokeStyle = 'rgba(255,255,255,0.15)'; c.stroke();
+    }
+  };
+  c.textBaseline = 'middle';
+  for (const t of trozosTablas(S.tablas(ind, perf, ctx))) {
+    if (t.tabla) {
+      const n = t.filas[0].length, primera = n > 3 ? 160 : 80;
+      // La 3.ª columna de la tabla de capas (helicidad y Bunkers), más ancha
+      const anchos = n === 3 ? [primera, 130, AN - primera - 130] : [primera, ...Array(n - 1).fill((AN - primera) / (n - 1))];
+      for (const fila of t.filas) {
+        const yy = y + FIL / 2;
+        let x = X;
+        fila.forEach((celda, k) => {
+          const fin = x + anchos[k];
+          if (celda.th) { c.font = `bold ${FS}px sans-serif`; c.fillStyle = k ? '#f1c40f' : '#9ad'; c.textAlign = k ? 'right' : 'left'; c.fillText(celda.txt, k ? fin - 4 : x + 4, yy); }
+          else if (!k) { c.font = `${FS}px sans-serif`; c.fillStyle = '#9ad'; c.textAlign = 'left'; c.fillText(celda.txt, x + 4, yy); }
+          else valor(celda.txt, celda.cls, fin - 4, yy);
+          x = fin;
+        });
+        y += FIL; c.fillStyle = '#262626'; c.fillRect(X, y - 1, AN, 1);
+      }
+    } else {
+      const col = (AN - 24) / 2;
+      t.kv.forEach((e, k) => {
+        const x = X + (k % 2) * (col + 24), yy = y + Math.floor(k / 2) * FIL + FIL / 2;
+        c.font = `${FS}px sans-serif`; c.fillStyle = '#9ad'; c.textAlign = 'left'; c.fillText(e.nom, x, yy);
+        valor(e.txt, e.cls, x + col, yy);
+        c.fillStyle = '#262626'; c.fillRect(x, yy + FIL / 2 - 1, col, 1);
+      });
+      y += Math.ceil(t.kv.length / 2) * FIL;
+    }
+    y += 12;
+  }
+  // La leyenda de los puntos (.sd-leyenda-v)
+  let lx = X;
+  c.font = '13px sans-serif'; c.textAlign = 'left';
+  for (const [cls, txt] of [['v0', 'bajo'], ['v1', 'algo'], ['v2', 'moderado'], ['v3', 'alto'], ['v4', 'muy alto'], ['', 'CIN:'], ['t0', 'sin tapa'], ['t1', 'débil'], ['t2', 'fuerte'], ['t3', 'muy fuerte']]) {
+    if (cls) { c.beginPath(); c.arc(lx + 5, y + 4, 4.5, 0, 2 * Math.PI); c.fillStyle = PUNTO[cls]; c.fill(); lx += 14; } else lx += 8;
+    c.fillStyle = '#9ab'; c.fillText(txt, lx, y + 4); lx += c.measureText(txt).width + 12;
+  }
+  c.textBaseline = 'top'; c.fillStyle = '#888'; c.font = '14px sans-serif';
+  c.fillText('Meteo CyL · rainwatchers.es/visorcyl · parcela más inestable (MU) · reglas automáticas: orientativo, no es un aviso oficial', 16, H - 30);
+  return cv.toBuffer('image/png');
+}
 function lineaRayos(d, etiqueta, x, ind) {
   const partes = [['en 1 h', x.h1], ['en 3 h', x.h3]].filter(([, y]) => y.k)
     .map(([n, y]) => `${n}, hasta <b>${textoTramo(ind, y.k)}</b> rayos/km² (${tramos(y.horas)})`);
@@ -307,7 +483,7 @@ function sondeosDe(c, t) {
 /* Los sitios de una persona: «lugares» (1 o 2) o, en lo guardado antes, «lugar». */
 const lugaresDe = c => (Array.isArray(c.lugares) && c.lugares.length ? c.lugares : [c.lugar]).filter(Boolean).slice(0, 2);
 const resumenConfig = c => [
-  c.tormenta.on ? `⛈️ riesgo de tormenta desde ${NIVELES[c.tormenta.nivel]}, ${TXT_MODELO[c.tormenta.modelo || 'arome']}` : '',
+  c.tormenta.on ? `⛈️ riesgo de tormenta desde ${NIVELES[c.tormenta.nivel]}, ${TXT_MODELO[c.tormenta.modelo || 'arome']}${c.tormenta.imagen !== false ? ', con la imagen del sondeo' : ''}` : '',
   c.rayos.on ? `⚡ rayos previstos desde el tramo ${c.rayos.tramo} de 11` : '',
   c.nieve.on ? `❄️ nieve mañana: ${c.nieve.prob} % o más de ${c.nieve.cm} cm, ${TXT_ENS[c.nieve.modelo || 'pearome']}` : '',
 ].filter(Boolean).join('\n') || '(ningún aviso encendido)';
@@ -396,6 +572,7 @@ async function main() {
   if (quienes.some(x => x.c.rayos.on || pidePrueba(x))) { try { hr = await cargarHrayos(); } catch (e) { fallos.push(`los rayos previstos (${e.message})`); } }
   if (quienes.some(x => x.c.nieve.on || pidePrueba(x))) { try { pe = await cargarPearome(); } catch (e) { console.log(`PE-AROME no disponible (${e.message}): va el ECMWF ENS`); } }
   const calc = {};
+  const fotos = new Map();   // la imagen del sondeo, una por sitio, modelo y hora (la misma para todos)
   for (const s of sitios) {
     const delSitio = quienes.filter(x => clave(x.c.lugar) === s), lugar = delSitio[0].c.lugar;
     const cache = (estado.sitios[s] ||= {});
@@ -452,10 +629,30 @@ async function main() {
       if (sube.length) {
         for (const [d] of sube) { p.tormenta[d] = peor(d); pas.tormenta[d] = p6; }
         const conNombre = sondeos.length > 1 || sondeos[0][0] !== 'AROME';
-        msjs.push(`⛈️ <b>Riesgo de tormenta en ${lugar}</b>, ${sondeos.length > 1 ? 'sondeos' : 'sondeo'} ${sondeos.map(([n]) => n.split(' ')[0]).join(' y ')}\n\n` +
-          sondeos.flatMap(([n, t]) => dias.filter(([d]) => t[d] && t[d].max >= c.tormenta.nivel)
-            .map(([d, e]) => bloqueTormenta(d, e, t[d], conNombre ? n : ''))).join('\n\n') +
-          '\n\n<i>Reglas automáticas del visor sobre el sondeo previsto: orientativo, no es un aviso oficial.</i>');
+        const bloques = sondeos.flatMap(([n, t]) => dias.filter(([d]) => t[d] && t[d].max >= c.tormenta.nivel).map(([d, e]) => [n, d, e, t[d]]));
+        // La imagen y el enlace: el bloque más severo (categoría y, a igualdad, CAPE MU de su hora pico; el primero si empatan).
+        const [nP, dP, , xP] = bloques.reduce((a, b) => ((b[3].picoN || 0) > (a[3].picoN || 0) || ((b[3].picoN || 0) === (a[3].picoN || 0) && (b[3].picoCape || 0) > (a[3].picoCape || 0)) ? b : a));
+        const mP = nP.split(' ')[0].toLowerCase();
+        let foto = null, tP = xP.pico;
+        const kP = t => `${mP}|${c.lugar.lat},${c.lugar.lon}|${t}`;
+        const quiereFoto = c.tormenta.imagen !== false;   // la casilla «con la imagen del sondeo» del panel (antes no había: sí)
+        if (quiereFoto && tP && !PICOS.has(kP(tP))) {   // lo guardado de otra pasada del script (menos de 1 h): se vuelve a mirar
+          try { const nd = await tormentaEn(c.lugar, estado.sitios[clave(c.lugar)] || {}, ahora, mP, true); if (nd?.[dP]?.pico) tP = nd[dP].pico; } catch { /* sin imagen */ }
+        }
+        if (quiereFoto && tP && PICOS.has(kP(tP))) {
+          if (!fotos.has(kP(tP))) {
+            const pico = PICOS.get(kP(tP)), [cod, en, es] = CATEGORIAS[pico.ind.peligro.n];
+            let png = null;
+            try { png = imagenSondeo(pico, `${c.lugar.nombre} · ${mP.toUpperCase()} · ${nombreDia(dP)}, ${horaDe(tP * 1000)} h`, `${cod} (${en}) · ${es}`); }
+            catch (e) { console.log(`Avisos: no se ha podido dibujar el sondeo (${e.message})`); }
+            fotos.set(kP(tP), png);
+          }
+          foto = fotos.get(kP(tP));
+        }
+        msjs.push({ foto, texto: `⛈️ <b>Riesgo de tormenta en ${lugar}</b>, ${sondeos.length > 1 ? 'sondeos' : 'sondeo'} ${sondeos.map(([n]) => n.split(' ')[0]).join(' y ')}\n\n` +
+          bloques.map(([n, d, e, x]) => bloqueTormenta(d, e, x, conNombre ? n : '')).join('\n\n') +
+          '\n\n<i>Reglas automáticas del visor sobre el sondeo previsto: orientativo, no es un aviso oficial.</i>' +
+          `\n\n🔗 <a href="${esc(enlaceSondeo(c.lugar, mP, tP))}">Ver el sondeo en el visor</a>` });
       }
     }
     if (c.activo && c.rayos.on && r.rayos) {
@@ -491,8 +688,9 @@ async function main() {
         (r.nieve?.motivo && c.nieve.modelo !== 'ecmwf' ? `<i>El PE-AROME ${r.nieve.motivo}.</i>\n` : '') +
         `Tus avisos:\n${c.activo ? resumenConfig(c) : '⏸️ en pausa'}`);
     }
-    for (const t of msjs) {
-      try { await mandar(x.chat, t, c.noche && noche && !t.startsWith('🔔')); mandados++; } catch (e) {
+    for (const m of msjs) {
+      const t = typeof m === 'string' ? m : m.texto, foto = typeof m === 'string' ? null : m.foto;
+      try { await mandar(x.chat, t, c.noche && noche && !t.startsWith('🔔'), foto); mandados++; } catch (e) {
         if (e.codigo === 403) { delete estado.enlaces[x.k]; break; }   // ha bloqueado al bot
         throw e;
       }
