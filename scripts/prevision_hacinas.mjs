@@ -24,9 +24,9 @@
  *   tormenta  1 TSTM, 2 MRGL, 3 SLGT o más (sondeo.js); los rayos previstos suben al menos a 1 (desde el tramo 1 de
  *             11), 2 (desde el 3) o 3 (desde el 6). Además va «sondeo» (0-5: nada, TSTM, MRGL, SLGT, ENH, MDT, la escala
  *             del SPC que da sondeo.js) y «rayos» (tramo 0-11 del HARMONIE), para enseñarlos por separado.
- *             De noviembre a febrero (INVIERNO) el TSTM no cuenta: con 200-300 J/kg de CAPE y aire frío aquí salen
- *             chubascos, no tormentas (decidido por él, 17/12/2026). Esas horas van con «chubascos» y el cielo dice
- *             «Chubascos» en vez de «Lluvia». MRGL o más, o rayos del HARMONIE, siguen siendo tormenta.
+ *             El TSTM del sondeo es «Posibles tormentas» todo el año, dé o no rayos el HARMONIE (lo pidió él, 19/12/2026:
+ *             ese día hubo rayos en Burgos y en Soria con TSTM y el HARMONIE sin rayos). Del 17 al 19/12/2026, de
+ *             noviembre a febrero el TSTM se tomaba por chubascos; quitado.
  *   nieve     con el ensemble (cm de nieve nueva que cuaja en Hacinas, con S.nieveEnSuelo del visor): 3 si P(≥5 cm) ≥ 30 %
  *             o P(≥10 cm) ≥ 10 %; 2 si P(≥1 cm) ≥ 30 % o P(≥5 cm) ≥ 10 %; 1 si P(≥1 cm) ≥ 10 % o el 10 % de escenarios dan algo que cuaja. Sin ensemble, con el determinista: 1 si precipita con la cota eficiente a menos de
  *             300 m sobre Hacinas o cae algo de nieve; 2 desde 1 cm; 3 desde 5 cm
@@ -53,10 +53,15 @@ const LAT = 41.98514, LON = -3.28709, ALTITUD = 1000;   // la estación de Hacin
 const MAXIMO = 8 * 3600e3;    // sin noticias del europeo (o si no se puede mirar), se rehace igualmente: la web la quita a las 12 h
 const ESPERA = 2.5 * 3600e3;  // lo que se espera al HARMONIE desde que sale el europeo (llega ~1 h después; si falla, se repite a las 2 h)
 const META_EUROPEO = process.env.PREV_META || 'https://api.open-meteo.com/data/ecmwf_ifs025/static/meta.json';
+// El último ensemble que llegó, guardado junto a hacinas.json: si un día no llega el nuevo, se rehace con este (lo pidió él,
+// 18/12/2026), con su pasada, y en cuanto llegue uno nuevo se rehace otra vez (toca() ve que ensemble_pasada es vieja)
+const ENS_GUARDADO = process.env.PREV_ENS_GUARDADO || 'https://raw.githubusercontent.com/meteo-cyl/aemet/hacinas/ensemble.json.gz';
+const ENS_GUARDADO_MAX = 36 * 3600e3;   // más viejo, ya no cubre los días que se enseñan
+let ensCrudo = null;   // {pasada, d}: el ensemble con el que se ha hecho, para guardarlo con la predicción
 // El ensemble llega unas horas después que la determinista de la misma pasada: también rehace la predicción (16/12/2026)
 const META_ENS = process.env.PREV_META_ENS || 'https://ensemble-api.open-meteo.com/data/ecmwf_ifs025_ensemble/static/meta.json';
 const AGUANTA = 9 * 3600e3;   // si falta la temperatura de un modelo, se deja la publicada mientras no pase de 9 h
-const VERSION = 34;
+const VERSION = 35;
 const LLUVIA_ABUNDANTE = 15;   // l/m², mediana del ensemble (ver cieloDelDia)        // subirla cuando cambie el cálculo: así se rehace en el siguiente pase, sin esperar a un europeo nuevo
 const VERSION_TEMP = 22;   // la primera VERSION con el cálculo de temperatura de ahora: ponerla igual a VERSION solo si cambia ese cálculo
 const TZ = 'Europe/Madrid', H = 3600e3, DIAS = 4;
@@ -89,10 +94,6 @@ async function bajar(url, binario = false) {
   }
 }
 
-// Meses en que el TSTM del sondeo no es tormenta sino chubascos (ver «tormenta» arriba)
-const INVIERNO = [11, 12, 1, 2];
-const enInvierno = s => INVIERNO.includes(Number(dia(s * 1000).slice(5, 7)));
-
 /* Hora a hora con un modelo: {t (s): {...}}, o {} si falla. */
 async function horas(S, [nombre, id, n, prueba]) {
   const niveles = TODOS.flatMap(p => ['temperature', 'dew_point', 'wind_speed', 'wind_direction', 'geopotential_height'].map(v => `${v}_${p}hPa`));
@@ -107,10 +108,10 @@ async function horas(S, [nombre, id, n, prueba]) {
     if (h.temperature_2m[i] === null) return;
     let ind = null;
     try { ind = S.analizar(S.perfil(h, i, TODOS, d.elevation)); } catch { /* hora sin perfil */ }
-    const nt = ind ? ind.peligro.n : 0, chub = nt === 1 && enInvierno(t);   // TSTM en invierno: chubascos
+    const nt = ind ? ind.peligro.n : 0;   // TSTM, también en invierno: posibles tormentas (19/12/2026)
     out[t] = {
       modelo: nombre, t: h.temperature_2m[i], lluvia: h.precipitation[i] ?? 0, nieve: h.snowfall[i] ?? 0, racha: h.wind_gusts_10m[i] ?? 0,
-      tormenta: chub ? 0 : nt, chubascos: chub ? 1 : 0, cape: ind ? Math.round(ind.mu.cape || 0) : 0,
+      tormenta: nt, cape: ind ? Math.round(ind.mu.cape || 0) : 0,
       cotaEf: ind && ind.cotaEficiente !== null ? Math.round(d.elevation + ind.cotaEficiente) : null,
       presion: h.pressure_msl[i] ?? null, capa: capaBaja(h, i, d.elevation),
     };
@@ -279,14 +280,23 @@ async function determinista(S, previa, pasada, ultima) {
 
 /* Ensemble del ECMWF (51 escenarios), para lluvia, nieve y rachas. Devuelve resumir(horas): con esas horas (s),
  * cuántos escenarios dan lluvia, nieve que cuaja en Hacinas (con la cota eficiente de cada escenario) y rachas; o null. */
-async function ensemble(S, pasada, ultima) {
+async function ensemble(S, pasadaNueva, ultima) {
   if (!S.nieveEnSuelo) throw new Error('al js/sondeo.js del visor le falta nieveEnSuelo: hay que publicar antes el visor');
   const vars = ['temperature_2m', 'dew_point_2m', 'precipitation', 'snowfall', 'wind_gusts_10m', 'wind_direction_10m', 'surface_pressure',
     ...ENS_NIV.flatMap(p => [`temperature_${p}hPa`, `relative_humidity_${p}hPa`, `geopotential_height_${p}hPa`])];
-  const d = await pedir('ECMWF ENS', `https://ensemble-api.open-meteo.com/v1/ensemble?${new URLSearchParams({ latitude: LAT, longitude: LON,
+  let d = await pedir('ECMWF ENS', `https://ensemble-api.open-meteo.com/v1/ensemble?${new URLSearchParams({ latitude: LAT, longitude: LON,
     // Con la zona de España empieza a las 0 h de hoy, también en verano: el día de hoy, entero (17/12/2026). 5 días: con 4
     // acabaría a las 23 h del cuarto, y a ese le faltaría su última hora
     models: 'ecmwf_ifs025', hourly: vars.join(','), forecast_days: 5, timeformat: 'unixtime', timezone: TZ })}`, 'PREV_ENS');
+  let pasada = pasadaNueva;
+  if (d) ensCrudo = { pasada, d };
+  else {
+    const g = await bajar(ENS_GUARDADO, true).then(x => JSON.parse(zlib.gunzipSync(x).toString('utf8'))).catch(e => { console.log(`ECMWF ENS guardado: ${e.message}`); return null; });
+    if (g?.d?.hourly && g.pasada && Date.now() - g.pasada * 1000 < ENS_GUARDADO_MAX) {
+      ({ d, pasada } = g); ensCrudo = g;
+      console.log(`ECMWF ENS: no llega el nuevo; se usa el anterior, el de la pasada ${new Date(pasada * 1000).toISOString()}`);
+    }
+  }
   if (!d) return null;
   const h = d.hourly, elev = d.elevation;
   const suf = ['', ...Array.from({ length: 50 }, (_, i) => `_member${String(i + 1).padStart(2, '0')}`)].filter(m => h[`precipitation${m}`]);
@@ -682,8 +692,6 @@ function cieloDelDia(D, nub, ens, tormenta, viento, nocheF) {   // tormenta: 0 n
   // (va aparte, «hasta»: pegado al texto, «Niebla (hasta las 14 h)» parecía que la niebla se iba a las 14 h)
   const hasta = cubiertas.length < (dia.length ? dia : ts).length && cubiertas.length ? horaDe(Math.max(...cubiertas) * 1000) + 1 : null;
   const modelo = 'media de modelos', posible = !hs.some(x => x.niebla === 2);
-  // TSTM de invierno en ese rato: si llueve, «Chubascos» en vez de «Lluvia»
-  const conv = D.franjas.flat().some(h => h.chubascos && (dia.length ? dia : ts).includes(h.ts));
   const c = (icono, txt, conHasta = true) => ({ icono, txt, modelo, hasta: conHasta ? hasta : null, nubes: pocas ? null : Math.round(media), altas: pocas ? null : Math.round(altas), niebla_h: niebla });
   // Por orden: tormenta probable, nevada, nieve, tormenta posible, lluvia y nieve, lluvia (abundante), posible nieve,
   // posible lluvia; después, niebla y nubes (con viento fuerte, el icono del viento). Las probabilidades, del ensemble.
@@ -703,12 +711,11 @@ function cieloDelDia(D, nub, ens, tormenta, viento, nocheF) {   // tormenta: 0 n
   if (e.p_nieva >= 50) return nv[1] >= 20 ? c('nieve', `${abundante}, podría cuajar`, false) : c('aguanieve', `${abundante}, no se espera que cuaje`, false);
   const algoNieve = e.p_nieva >= 20 || nv[1] >= 20;
   if (algoNieve && e.p_lluvia >= 60) return c('aguanieve', (mucha ? 'Lluvia abundante' : 'Lluvia') + ' y posible nieve', false);
-  // Con TSTM de invierno, que se sepa que es de chubascos (lo pidió él, 17/12/2026)
-  if (mucha) return c('lluvia_fuerte', conv ? 'Lluvia abundante, chubascos' : 'Lluvia abundante', false);
-  if (e.p_lluvia >= 60) return conv ? c(noche ? 'lluvia' : 'chubasco', 'Chubascos', false) : c('lluvia', 'Lluvia', false);
+  if (mucha) return c('lluvia_fuerte', 'Lluvia abundante', false);
+  if (e.p_lluvia >= 60) return c('lluvia', 'Lluvia', false);
   if (algoNieve) return c('nieve_posible', e.p_lluvia >= 30 && e.p_nieva < e.p_lluvia ? 'Posible lluvia o nieve' : 'Posible nieve', false);
   if (pocas) return null;
-  if (e.p_lluvia >= 30) return c(noche ? 'nube' : 'chubasco', conv ? 'Posibles chubascos' : 'Posible lluvia');
+  if (e.p_lluvia >= 30) return c(noche ? 'nube' : 'chubasco', 'Posible lluvia');
   // El día entero, solo si es casi todo niebla: con la mañana de niebla y la tarde de sol, va en «nieblas por la mañana»
   if (niebla >= hs.length * (nocheF === undefined && dia.length ? 0.7 : 0.5)) {   // haya o no nubes por encima
     // «Posible» (50 o 60 %): el sol (o la luna) entre la niebla; las barras solas, desde el 70 % (lo pidió él, 13/12/2026)
@@ -766,7 +773,6 @@ function resumen(hs) {
   return {
     modelo: [...new Set(hs.map(h => h.modelo))].join('+'),
     tormenta: nivTormenta(tn, rk), sondeo: tn, rayos: rk, cape: Math.max(...hs.map(h => h.cape)),
-    chubascos: hs.some(h => h.chubascos) ? 1 : 0,   // TSTM de invierno en alguna hora (no cuenta como tormenta)
     nieve: nivNieve(cm, precip.some(h => h.cotaEf !== null && h.cotaEf <= ALTITUD + 300)), nieve_cm: r1(cm),
     cota: cotas.length ? Math.round(Math.min(...cotas) / 50) * 50 : null,
     lluvia: r1(hs.reduce((s, h) => s + h.lluvia, 0)),
@@ -825,8 +831,8 @@ async function main() {
   const [ar, ap] = [await horas(S, MODELOS[0]), await horas(S, MODELOS[1])], ry = await rayos();
   const nie = await niebla(ahora).catch(e => { console.log(`Niebla: ${e.message}`); return null; });
   const tc = await temperaturas(), ens = await ensemble(S, ensPasada, europeo);
-  // Sin los escenarios del europeo no se publica nunca: se deja la que había y se prueba otra vez en el pase siguiente
-  // (10 min). El 18/12/2026 a las 11:10 UTC no llegó y salió una sin escenarios ni gráficas (lo pidió él)
+  // Sin escenarios del europeo no se publica nunca (ni el nuevo ni el anterior guardado): se deja la que había y se prueba
+  // otra vez en el pase siguiente (10 min). El 18/12/2026 a las 11:10 UTC no llegó y salió una sin escenarios ni gráficas
   if (!ens) throw new Error('no ha llegado el ensemble del europeo: se deja la publicada');
   // Los días con precipitación no hay niebla que valga (lo pidió él, 14/12/2026): la niebla, solo con tiempo estable (la
   // presión ya cuenta en su porcentaje). Fuera el porcentaje de todo el día, y con él los iconos y los textos
@@ -873,7 +879,8 @@ async function main() {
   const salida = {
     sitio: 'Hacinas', altitud: ALTITUD, generado: new Date(ahora).toISOString(), rayos: ry.pasada,
     europeo: europeo ?? antes?.europeo ?? null,   // la pasada del europeo, en segundos: con ella se sabe si toca rehacerla
-    ensemble_pasada: ensPasada ?? antes?.ensemble_pasada ?? null,   // y la del ensemble (los escenarios y su determinista)
+    ensemble_pasada: ensCrudo?.pasada ?? ensPasada ?? antes?.ensemble_pasada ?? null,   // y la del ensemble (los escenarios y su determinista)
+    ...(ensCrudo && ensCrudo.pasada !== ensPasada ? { ensemble_anterior: true } : {}),   // no llegó el nuevo: con los escenarios del anterior
     ...(detFallo ? { det_fallo: detFallo } : {}),
     rayos_hasta: ry.hasta ? new Date(ry.hasta * 1000).toISOString() : null,
     fuentes: 'AROME, AROME HD y ARPEGE de Météo-France, ICON del DWD y ECMWF (IFS y ensemble) por Open-Meteo (CC BY 4.0); rayos previstos del HARMONIE-AROME, © AEMET',
@@ -965,6 +972,8 @@ async function main() {
   };
   fs.mkdirSync(SALIDA, { recursive: true });
   fs.writeFileSync(`${SALIDA}/hacinas.json`, JSON.stringify(salida));
+  // La rama se rehace entera en cada pase: el ensemble usado se vuelve a guardar siempre, nuevo o anterior
+  if (ensCrudo) fs.writeFileSync(`${SALIDA}/ensemble.json.gz`, zlib.gzipSync(JSON.stringify(ensCrudo)));
   console.log(`Previsión de Hacinas: ${salida.dias.map(d => `${d.fecha} T${d.tormenta} N${d.nieve} H${d.helada} R${d.viento} `
     + `mín ${d.tmin} (modelo ${d.temp.tmin_modelo}, ${d.temp.noche}) máx ${d.tmax} (modelo ${d.temp.tmax_modelo}, ${d.temp.dia}) ${d.cielo?.txt}`).join(' · ')}`);
 }
