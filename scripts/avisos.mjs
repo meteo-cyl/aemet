@@ -10,6 +10,10 @@
  *      algoritmo propio del visor (Sondeo.nieveEnSuelo de js/sondeo.js, el mismo que MeteoHacinas; ver cuajaManana). Cada uno elige: PE-AROME (rama «pearome», 25 escenarios, solo Castilla y León;
  *      si falla o no llega, ECMWF ENS), ECMWF ENS (51), los dos, o los tres (y GFS ENS, 31; los de Open-Meteo, cada
  *      sitio como mucho cada 3 h). Con varios, avisa si cualquiera llega al umbral.
+ *   💨 Rachas de viento (pedido por él, 19/12/2026): la racha a 10 m de AROME o de ARPEGE (la misma descarga que la
+ *      tormenta: no gasta más cupo), hoy (lo que queda) y mañana, desde los km/h elegidos (50 a 90). Y, si se elige,
+ *      también los 51 escenarios del ECMWF ENS: avisa si el % elegido de escenarios pasa de esos km/h aunque el
+ *      determinista no llegue (cada sitio como mucho cada 3 h). El aviso trae los dos.
  *
  * Avisa cuando un día llega al umbral de esa persona, y lo repite en cada pasada nueva de los modelos mientras siga
  * llegando (lo pidió él el 17/12/2026: antes solo se repetía si empeoraba); y, dentro de una misma pasada, si empeora
@@ -23,7 +27,7 @@
  *
  * Ficheros (en <AVISOS_DIR>, los baja y sube scripts/avisos_hosting.py del hosting del visor; nunca a este
  * repositorio público, y el registro no escribe ni sitios ni avisos):
- *   .avisos_config.json  {sha256(código): {activo, lugares: [1 o 2 sitios], tormenta, rayos, nieve, noche, prueba}}
+ *   .avisos_config.json  {sha256(código): {activo, lugares: [1 o 2 sitios], tormenta, rayos, nieve, viento, noche, prueba}}
  *                        (lo escribe avisos.php; los de antes tienen «lugar», uno solo)
  *   .avisos_estado.json  bot, enlaces (código -> chat), lo ya avisado y lo calculado por sitio
  *   sondeo.js            el del visor
@@ -144,12 +148,15 @@ function cargarSondeo() {
   return (Sondeo = ctx.Sondeo);
 }
 
-/* Tormenta en un sitio con un modelo (arome o arpege), hoy y mañana: {fecha: {max, horas, cape}}, o null si el modelo
- * no llega ahí (AROME solo cubre el norte de la Península). Se guarda y se rehace como mucho cada hora. */
+/* Tormenta en un sitio con un modelo (arome o arpege), hoy y mañana: {fecha: {max, horas, cape, rachas}}, o null si el
+ * modelo no llega ahí (AROME solo cubre el norte de la Península). Se guarda y se rehace como mucho cada hora.
+ * rachas: [[hora, racha a 10 m (km/h), dirección del viento (°)], …], para el aviso de viento. */
 const PICOS = new Map();   // `${modelo}|${lat},${lon}|${t}` -> {perf, ind}: el sondeo de la hora más severa de cada día (para la imagen)
 async function tormentaEn(lugar, cache, ahora, modelo, forzar = false) {
   const guardado = cache[`tormenta_${modelo}`];
-  if (guardado && ahora - guardado.mirado < 55 * 60e3 && !PRUEBA && !forzar) return guardado.dias;
+  // Lo guardado antes de que hubiera aviso de viento (sin «rachas»): se rehace
+  const conRachas = !guardado?.dias || Object.values(guardado.dias).every(x => x.rachas);
+  if (guardado && conRachas && ahora - guardado.mirado < 55 * 60e3 && !PRUEBA && !forzar) return guardado.dias;
   const S = cargarSondeo();
   const niveles = TODOS.flatMap(p => ['temperature', 'dew_point', 'wind_speed', 'wind_direction', 'geopotential_height'].map(v => `${v}_${p}hPa`));
   const q = new URLSearchParams({
@@ -177,10 +184,12 @@ async function tormentaEn(lugar, cache, ahora, modelo, forzar = false) {
     cache[`tormenta_${modelo}`] = { mirado: ahora, dias: null };
     return null;
   }
-  const hoy = dia(ahora), dias = { [hoy]: { max: 0, horas: [], cape: 0, scp: 0 }, [diaSiguiente(hoy)]: { max: 0, horas: [], cape: 0, scp: 0 } };
+  const hoy = dia(ahora), dias = { [hoy]: { max: 0, horas: [], cape: 0, scp: 0, rachas: [] }, [diaSiguiente(hoy)]: { max: 0, horas: [], cape: 0, scp: 0, rachas: [] } };
   hh.time.forEach((s, i) => {
     const x = dias[dia(s * 1000)];
     if (!x) return;
+    const ra = hh.wind_gusts_10m?.[i];
+    if (ra !== null && ra !== undefined) x.rachas.push([horaDe(s * 1000), Math.round(ra), hh.wind_direction_10m?.[i] ?? null]);
     let ind = null, perf = null;
     try { perf = S.perfil(hh, i, TODOS, d.elevation); ind = S.analizar(perf); } catch { /* hora sin perfil */ }
     if (!ind) return;
@@ -292,6 +301,27 @@ async function nieveEnsemble(lugar, cache, ahora, id) {
   }), diaSiguiente(dia(ahora)));
   cache[`cuaja_${id}`] = { mirado: ahora, n };
   return n;
+}
+
+/* Rachas con los 51 escenarios del ECMWF ENS: la racha más fuerte de cada escenario hoy (desde ahora) y mañana,
+ * {fecha: [km/h por escenario]}. Se guarda 3 h por sitio. */
+async function rachasEnsemble(lugar, cache, ahora) {
+  const guardado = cache.rachas_ecmwf;
+  if (guardado && ahora - guardado.mirado < 3 * H && !PRUEBA) return guardado.dias;
+  const q = new URLSearchParams({ latitude: lugar.lat, longitude: lugar.lon, models: ENS_ID.ecmwf, timeformat: 'unixtime', forecast_days: 3, timezone: TZ,
+    hourly: 'wind_gusts_10m' });
+  const fichero = process.env.AVISOS_ENS_RACHAS;
+  const d = fichero ? leerJSON(fichero, null) : await bajar(`https://ensemble-api.open-meteo.com/v1/ensemble?${q}`);
+  const h = d.hourly, desde = Math.floor(ahora / H) * 3600, hoy = dia(ahora), dias = {};
+  const cols = Object.keys(h).filter(k => k === 'wind_gusts_10m' || k.startsWith('wind_gusts_10m_member'));
+  for (const fecha of [hoy, diaSiguiente(hoy)]) {
+    // cada dato es lo de la hora que acaba en t: la hora es de ese día si empieza en él
+    const ix = h.time.map((_, i) => i).filter(i => h.time[i] > desde && dia((h.time[i] - 3600) * 1000) === fecha);
+    const vals = cols.map(k => Math.max(-1, ...ix.map(i => h[k][i] ?? -1))).filter(v => v >= 0).map(Math.round);
+    if (vals.length) dias[fecha] = vals;
+  }
+  cache.rachas_ecmwf = { mirado: ahora, dias };
+  return dias;
 }
 
 /* ---------------------------------------------------------------- textos */
@@ -463,6 +493,33 @@ function bloqueNieve(n, cm, nombre = '') {
   return [nombre ? `<b>${nombre}</b>` : '', `<b>${f0(100 * si / n.vals.length)} %</b> de ${cm} cm o más`, `${si} de ${n.vals.length} escenarios`,
     `Lo normal: ${f1(orden[Math.floor(orden.length / 2)])} cm`, `El que más: ${f1(orden[orden.length - 1])} cm`].filter(Boolean).join('\n');
 }
+/* Rachas: de dónde sopla (16 rumbos) y las líneas del aviso. */
+const RUMBOS = ['N', 'NNE', 'NE', 'ENE', 'E', 'ESE', 'SE', 'SSE', 'S', 'SSO', 'SO', 'OSO', 'O', 'ONO', 'NO', 'NNO'];
+const rumbo = g => (g === null || g === undefined ? '' : RUMBOS[Math.round(((g % 360) + 360) % 360 / 22.5) % 16]);
+const picoRacha = rs => rs.reduce((a, r) => (r[1] > a[1] ? r : a), [null, -1, null]);
+/* El determinista de un día: la racha más fuerte, a qué hora y de dónde, y cuándo pasa del umbral. */
+function lineaRacha(rs, kmh, nombre) {
+  if (!rs?.length) return `<b>${nombre}</b>: no llega a este día.`;
+  const [hr, v, g] = picoRacha(rs), por = rs.filter(r => r[1] >= kmh).map(r => r[0]);
+  // Un hueco de una sola hora no parte el tramo: «de 1 a 18 h», no «de 1 a 12 h y de 13 a 16 h y de 17 a 18 h»
+  for (const h of [...por]) if (!por.includes(h + 1) && por.includes(h + 2)) por.push(h + 1);
+  return `<b>${nombre}</b>: hasta <b>${f0(v)} km/h</b> a las ${hr} h${g !== null ? `, del ${rumbo(g)}` : ''}` +
+    (por.length ? `; ${kmh} o más ${tramos(por)}` : `; no llega a ${kmh}`) + '.';
+}
+/* Los escenarios de un día: cuántos pasan del umbral, lo normal y el que más. */
+function lineaRachaEns(vals, kmh) {
+  const si = vals.filter(v => v >= kmh).length, orden = [...vals].sort((a, z) => a - z);
+  return `<b>ECMWF ENS</b>: <b>${f0(100 * si / vals.length)} %</b> de ${kmh} km/h o más (${si} de ${vals.length} escenarios); ` +
+    `lo normal, ${f0(orden[Math.floor(orden.length / 2)])} km/h; el que más, ${f0(orden[orden.length - 1])} km/h.`;
+}
+/* Los deterministas de viento que valen para una persona, como sondeosDe: [[nombre, días], …]. */
+function vientosDe(c, t) {
+  if (!t) return [];
+  const m = c.viento.modelo || 'arome';
+  if (m === 'arpege') return t.arpege ? [['ARPEGE', t.arpege]] : [];
+  if (m === 'ambos') return [['AROME', t.arome], ['ARPEGE', t.arpege]].filter(([, d]) => d);
+  return t.arome ? [['AROME', t.arome]] : t.arpege ? [['ARPEGE (aquí no llega AROME)', t.arpege]] : [];
+}
 const TXT_ENS = { pearome: 'con el PE-AROME (o el ECMWF ENS si falla)', ecmwf: 'con el ECMWF ENS', ambos: 'con el PE-AROME y el ECMWF ENS', todos: 'con PE-AROME, ECMWF ENS y GFS ENS' };
 /* Los ensembles de nieve que valen para una persona: [[id, n], …] según lo que eligió y lo que hay en su sitio. */
 function nievesDe(c, nv) {
@@ -486,6 +543,8 @@ const resumenConfig = c => [
   c.tormenta.on ? `⛈️ riesgo de tormenta desde ${NIVELES[c.tormenta.nivel]}, ${TXT_MODELO[c.tormenta.modelo || 'arome']}${c.tormenta.imagen !== false ? ', con la imagen del sondeo' : ''}` : '',
   c.rayos.on ? `⚡ rayos previstos desde el tramo ${c.rayos.tramo} de 11` : '',
   c.nieve.on ? `❄️ nieve mañana: ${c.nieve.prob} % o más de ${c.nieve.cm} cm, ${TXT_ENS[c.nieve.modelo || 'pearome']}` : '',
+  c.viento?.on ? `💨 rachas de ${c.viento.kmh} km/h o más, ${TXT_MODELO[c.viento.modelo || 'arome']}` +
+    (c.viento.prob ? `, o el ${c.viento.prob} % de los escenarios del ECMWF ENS` : '') : '',
 ].filter(Boolean).join('\n') || '(ningún aviso encendido)';
 
 /* ---------------------------------------------------------------- todo junto */
@@ -564,7 +623,7 @@ async function main() {
       delete persona.tormenta; delete persona.rayos; delete persona.nieve; delete persona.prueba;
     }
     for (const s of Object.keys(sitiosDe)) if (!lugares.some(l => clave(l) === s)) delete sitiosDe[s];
-    return lugares.map(l => ({ k, chat: e.chat, c: { ...c, lugar: l }, p: (sitiosDe[clave(l)] ||= {}) }));
+    return lugares.map(l => ({ k, chat: e.chat, c: { ...c, viento: c.viento || { on: false }, lugar: l }, p: (sitiosDe[clave(l)] ||= {}) }));
   }).filter(x => x.c.activo || pidePrueba(x));
   const sitios = [...new Set(quienes.map(x => clave(x.c.lugar)))].slice(0, MAX_SITIOS);
   const fallos = [];
@@ -577,18 +636,23 @@ async function main() {
     const delSitio = quienes.filter(x => clave(x.c.lugar) === s), lugar = delSitio[0].c.lugar;
     const cache = (estado.sitios[s] ||= {});
     const r = (calc[s] = {});
-    const quieren = delSitio.filter(x => x.c.tormenta.on || pidePrueba(x)).map(x => x.c.tormenta.modelo || 'arome');
+    // AROME y ARPEGE sirven para la tormenta y para las rachas (la misma descarga)
+    const quieren = [...delSitio.filter(x => x.c.tormenta.on || pidePrueba(x)).map(x => x.c.tormenta.modelo || 'arome'),
+      ...delSitio.filter(x => x.c.viento.on || pidePrueba(x)).map(x => x.c.viento.modelo || 'arome')];
     if (quieren.length) {
       // Cada modelo por su lado: si AROME no llega (o falla), se mira ARPEGE igualmente.
       r.tormenta = {};
       if (quieren.some(m => m !== 'arpege')) {
-        try { r.tormenta.arome = await tormentaEn(lugar, cache, ahora, 'arome'); } catch (e) { fallos.push(`el riesgo de tormenta con AROME (${e.message})`); }
+        try { r.tormenta.arome = await tormentaEn(lugar, cache, ahora, 'arome'); } catch (e) { fallos.push(`el AROME (${e.message})`); }
       }
       if (quieren.some(m => m !== 'arome') || (!r.tormenta.arome && quieren.includes('arome'))) {
-        try { r.tormenta.arpege = await tormentaEn(lugar, cache, ahora, 'arpege'); } catch (e) { fallos.push(`el riesgo de tormenta con ARPEGE (${e.message})`); }
+        try { r.tormenta.arpege = await tormentaEn(lugar, cache, ahora, 'arpege'); } catch (e) { fallos.push(`el ARPEGE (${e.message})`); }
       }
     }
     if (hr) r.rayos = hrayosEn(lugar, hr, ahora);
+    if (delSitio.some(x => (x.c.viento.on && x.c.viento.prob) || pidePrueba(x))) {
+      try { r.rachasEns = await rachasEnsemble(lugar, cache, ahora); } catch (e) { fallos.push(`las rachas con el ECMWF ENS (${e.message})`); }
+    }
     const nieves = delSitio.filter(x => x.c.nieve.on || pidePrueba(x)).map(x => x.c.nieve.modelo || 'pearome');
     if (nieves.length) {
       r.nieve = {};
@@ -615,10 +679,10 @@ async function main() {
   // 4. Cada persona: lo que pasa de su umbral y aún no se le ha dicho (o ha empeorado).
   for (const x of quienes) {
     const { c, p } = x, r = calc[clave(c.lugar)] || {}, lugar = esc(c.lugar.nombre);
-    p.tormenta ||= {}; p.rayos ||= {}; p.nieve ||= {};
+    p.tormenta ||= {}; p.rayos ||= {}; p.nieve ||= {}; p.viento ||= {};
     // De qué pasada de los modelos salió lo último avisado de cada día: con una pasada nueva, se repite.
-    const pas = (p.pasadas ||= {}); pas.tormenta ||= {}; pas.rayos ||= {}; pas.nieve ||= {};
-    for (const a of [p.tormenta, p.rayos, p.nieve, pas.tormenta, pas.rayos, pas.nieve]) for (const d of Object.keys(a)) if (d < hoy) delete a[d];
+    const pas = (p.pasadas ||= {}); pas.tormenta ||= {}; pas.rayos ||= {}; pas.nieve ||= {}; pas.viento ||= {};
+    for (const a of [p.tormenta, p.rayos, p.nieve, p.viento, pas.tormenta, pas.rayos, pas.nieve, pas.viento]) for (const d of Object.keys(a)) if (d < hoy) delete a[d];
     const p6 = pasada6h(ahora);
     const msjs = [];
     const dias = [[hoy, 'Hoy'], [manana, 'Mañana']];
@@ -683,6 +747,27 @@ async function main() {
           nieves.map(([id, n]) => bloqueNieve(n, c.nieve.cm, nieves.length > 1 ? ENS[id] : '')).join('\n\n') + respaldo);
       }
     }
+    // Rachas: avisa el día en que el determinista (el peor de los elegidos) llega a los km/h, o, si se eligió, el % de
+    // escenarios del ECMWF ENS. Se repite con cada pasada nueva y, dentro de la misma, si la racha sube 10 km/h o el %
+    // pasa del 80.
+    const vientos = vientosDe(c, r.tormenta), V = c.viento, ensV = r.rachasEns || {};
+    // conEns: los escenarios también (en el aviso, solo si se eligieron; en la prueba, siempre que estén)
+    const lineasViento = (d, kmh, conEns = V.prob) => [...vientos.map(([n, t]) => lineaRacha(t[d]?.rachas, kmh, n)),
+      ...(ensV[d] && conEns ? [lineaRachaEns(ensV[d], kmh)] : [])];
+    if (c.activo && V.on && (vientos.length || (V.prob && Object.keys(ensV).length))) {
+      const det = d => Math.max(0, ...vientos.map(([, t]) => picoRacha(t[d]?.rachas || [])[1]));
+      const prob = d => (V.prob && ensV[d] ? 100 * ensV[d].filter(v => v >= V.kmh).length / ensV[d].length : 0);
+      const llega = d => det(d) >= V.kmh || (V.prob && prob(d) >= V.prob);
+      const antes = d => p.viento[d] || { det: 0, prob: 0 };
+      const peor = d => det(d) >= antes(d).det + 10 || (antes(d).prob < 80 && prob(d) >= 80);
+      const sube = dias.filter(([d]) => llega(d) && (!p.viento[d] || peor(d) || pas.viento[d] !== p6));
+      if (sube.length) {
+        for (const [d] of sube) { p.viento[d] = { det: det(d), prob: Math.round(prob(d)) }; pas.viento[d] = p6; }
+        msjs.push(`💨 <b>Rachas fuertes en ${lugar}</b> (${V.kmh} km/h o más)\n\n` +
+          dias.filter(([d]) => llega(d)).map(([d, e]) => [`<b>${e}, ${nombreDia(d)}</b>`, ...lineasViento(d, V.kmh)].join('\n')).join('\n\n') +
+          '\n\n<i>Racha a 10 m prevista por los modelos: orientativo, no es un aviso oficial.</i>');
+      }
+    }
     // «Mandarme una prueba» del panel: cómo está ahora todo, pase o no de los umbrales.
     if (pidePrueba(x)) {
       p.prueba = c.prueba;
@@ -692,6 +777,8 @@ async function main() {
         (ry ? `⚡ ${dias.map(([d, e]) => lineaRayos(d, e, ry[d], hr.ind)).join(' ')}\n` : '⚡ Rayos previstos: no hay para este sitio (o no se han podido mirar).\n') +
         (nieves.length ? nieves.map(([id, n]) => `❄️ Mañana: ${textoNieve(n, c.nieve.cm, ENS[id]).texto}\n`).join('') : '❄️ Nieve: no se ha podido mirar (o los ensembles aún no llegan a mañana).\n') +
         (r.nieve?.motivo && c.nieve.modelo !== 'ecmwf' ? `<i>El PE-AROME ${r.nieve.motivo}.</i>\n` : '') +
+        (vientos.length || ensV[hoy] || ensV[manana] ? dias.map(([d, e]) => `💨 <b>${e}, ${nombreDia(d)}:</b>\n${lineasViento(d, V.on ? V.kmh : 70, true).join('\n')}\n`).join('')
+          : '💨 Rachas: no se han podido mirar.\n') +
         `Tus avisos:\n${c.activo ? resumenConfig(c) : '⏸️ en pausa'}`);
       // Y, si hay algo de riesgo de tormenta (TSTM o más), el aviso tal cual llegaría, con su imagen y su enlace.
       if (sondeos.length) { const m = await avisoTormenta(1); if (m) msjs.push({ ...m, prueba: true }); }
