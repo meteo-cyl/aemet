@@ -61,33 +61,46 @@ let ensCrudo = null;   // {pasada, d}: el ensemble con el que se ha hecho, para 
 // El ensemble llega unas horas después que la determinista de la misma pasada: también rehace la predicción (16/12/2026)
 const META_ENS = process.env.PREV_META_ENS || 'https://ensemble-api.open-meteo.com/data/ecmwf_ifs025_ensemble/static/meta.json';
 const AGUANTA = 9 * 3600e3;   // si falta la temperatura de un modelo, se deja la publicada mientras no pase de 9 h
-const VERSION = 44;
+const VERSION = 45;
 const LLUVIA_ABUNDANTE = 15;   // l/m², mediana del ensemble (ver cieloDelDia)        // subirla cuando cambie el cálculo: así se rehace en el siguiente pase, sin esperar a un europeo nuevo
-const VERSION_TEMP = 44;   // la primera VERSION con el cálculo de temperatura de ahora: ponerla igual a VERSION solo si cambia ese cálculo
+const VERSION_TEMP = 45;   // la primera VERSION con el cálculo de temperatura de ahora: ponerla igual a VERSION solo si cambia ese cálculo
 const TZ = 'Europe/Madrid', H = 3600e3, DIAS = 4;
 const TODOS = [1000, 950, 925, 900, 850, 800, 750, 700, 650, 600, 550, 500, 450, 400, 350, 300, 250, 200, 150, 100];
 const SUPERFICIE = ['temperature_2m', 'dew_point_2m', 'relative_humidity_2m', 'precipitation', 'snowfall', 'wind_speed_10m',
   'wind_direction_10m', 'wind_gusts_10m', 'pressure_msl', 'surface_pressure', 'cape'];
 const CORR = JSON.parse(fs.readFileSync(new URL('../config/correccion_hacinas.json', import.meta.url), 'utf8'));
 
-/* Lo que cuaja se calcula como siempre (parteCuaja y nieveEnSuelo del visor, con su tabla NIEVE); lo único nuestro es la
- * temperatura en el suelo de Hacinas (lo pidió él, 21/12/2026: «el algoritmo de cuajar no tiene que cambiar»): la del
- * modelo con su corrección, sin subirla en las horas con precipitación.
- * Sin tope por la T850 (lo quitó él, 21/12/2026, haya o no haya viento): ese día se había puesto uno, con precipitación
- * como mucho T850 + 1,8, y para el 22 a las 12 h daba 1,0 °C con el AROME HD en 3,2 y los demás modelos entre 2,9 y 3,7.
- * Las cotas, de la T850, a mPorGrado metros por grado: la de cuajar a 1000 m con −1 y la de copos a 1000 m con 0. */
-const T850 = { cuaja: -1, copos: 0, mPorGrado: 150 };
-/* La nieve que cae, la del modelo, como siempre: lo único que calculamos nosotros es la temperatura en el suelo (él,
- * 21/12/2026: «lo que tenemos que calcular es bien la temperatura en superficie y nada más»). */
-const snCopos = sn => sn ?? 0;
+/* La nieve, con la temperatura en el suelo de Hacinas (lo pidió él, 21/12/2026: «quiero calcular la cota de nieve y los
+ * espesores por la temperatura prevista en superficie», ajustada con la T850 y el gradiente del aire húmedo). Pasos:
+ *   1. tAjustada: con precipitación y T850 por debajo de +1, a medias entre la del modelo y la que sale de bajar desde los
+ *      850 hPa con GRAD.g grados cada 100 m, con la altura prevista de los 850 hPa. Entera con T850 ≤ 0; se suelta hasta +1.
+ *   2. aguaNieve: qué parte de lo que cae es nieve, por el termómetro húmedo de esa temperatura (no por el reparto del
+ *      europeo, que el 22/12/2026 daba como nieve el 29 % con 43 de 51 escenarios a −1 °C o menos).
+ *   3. Lo que cuaja y las cotas, con el visor (parteCuaja, nieveEnSuelo, cotasNieve), como siempre.
+ *   4. DUDA: la temperatura prevista falla ~1 °C y los escenarios se parecen demasiado entre sí: las probabilidades de nieve
+ *      se cuentan con cada escenario un poco más frío y un poco más templado.
+ * Contrastado (ene. 2024-dic. 2026): en 424 h con precipitación y T850 de −3 a +1, el gradiente real entre 850 hPa y la
+ * estación es de 0,69 °C/100 m de mediana (0,51 en calma, 0,81 con 15 km/h o más). A medias con 0,6, el AROME HD falla
+ * 0,68 °C (solo, 0,75) y el europeo, 0,79 (solo, 0,85), con T850 ≤ −0,6. En 226 días de nov-abr con precipitación prevista, 20 con nieve anotada:
+ * así salen 21; con la nieve del modelo y sin la duda, 12.
+ * No es un tope: el de T850 + 1,8 lo quitó él el mismo día porque daba 1,0 °C con el AROME HD en 3,2. */
+const GRAD = { g: 0.6, peso: 0.5 };
+const DUDA = [-1.55, -1, -0.67, -0.39, -0.13, 0.13, 0.39, 0.67, 1, 1.55];   // °C: diez partes iguales de una campana de 1 °C
+const tAjustada = (t2, t850, z850, pr) => {
+  if ([t2, t850, z850].some(x => x === null || x === undefined) || !(pr >= 0.1) || t850 >= 1) return t2;
+  return t2 + GRAD.peso * Math.min(1, 1 - t850) * (t850 + GRAD.g * (z850 - ALTITUD) / 100 - t2);
+};
+// Litros que caen como nieve: todo con el húmedo a 0,5 °C o menos, nada desde 1,5
+const aguaNieve = (pr, tw) => (tw === null ? 0 : pr * Math.max(0, Math.min(1, 1.5 - tw)));
+const CM = 0.7;   // cm de nieve por litro, como los da Open-Meteo (nieveEnSuelo los pasa otra vez a litros)
 /* La corrección del europeo (°C) en cada hora, con su tabla, para los escenarios y su determinista: Map t (s) → °C. La
  * rellena temperaturas(). En los escenarios, todo es del europeo (él, 21/12/2026: el AROME no tiene escenarios): su
- * temperatura con esta corrección (sin subir si en ese escenario llueve), su T850 y su nieve. */
+ * temperatura con esta corrección (sin subir si en ese escenario llueve), y ajustada con su T850 (tAjustada). */
 const corrEu = new Map();
-const tEscenario = (t2, t, pr) => {
+const tEscenario = (t2, t, pr, t850, z850) => {
   if (t2 === null || t2 === undefined) return t2;
   const c = corrEu.get(t) ?? 0;
-  return t2 + (pr >= 0.1 && c > 0 ? 0 : c);
+  return tAjustada(t2 + (pr >= 0.1 && c > 0 ? 0 : c), t850, z850, pr);
 };
 /* La temperatura para la nieve y la cota, del AROME (el del sondeo del visor) y, donde no llega, del ARPEGE; nunca del
  * europeo mientras haya alguno de Météo-France (lo exigió él, 21/12/2026: ese día a las 12 h el sondeo del AROME daba
@@ -95,8 +108,6 @@ const tEscenario = (t2, t, pr) => {
  * europeo solo ponen la cantidad que cae. Lo rellena main con lo que baja horas(). */
 const tempNieve = new Map();
 function tempMF(t) { return tempNieve.get(t) || null; }
-const cotas850 = t850 => (t850 === null || t850 === undefined ? null
-  : { ef: ALTITUD + T850.mPorGrado * (t850 - T850.cuaja), nv: ALTITUD + T850.mPorGrado * (t850 - T850.copos) });
 const CNIEBLA = JSON.parse(fs.readFileSync(new URL('../config/niebla_hacinas.json', import.meta.url), 'utf8'));
 const ENS_NIV = [1000, 925, 850, 700, 600, 500];
 const MODELOS = [['AROME', 'meteofrance_arome_france', 60, 'PREV_AROME'], ['ARPEGE', 'meteofrance_arpege_europe', 102, 'PREV_ARPEGE']];
@@ -152,12 +163,10 @@ async function horas(S, [nombre, id, n, prueba]) {
     out[t] = {
       modelo: nombre, t: h.temperature_2m[i], lluvia: h.precipitation[i] ?? 0, nieve: h.snowfall[i] ?? 0, racha: h.wind_gusts_10m[i] ?? 0,
       tormenta: nt, cape: ind ? Math.round(ind.mu.cape || 0) : 0,
-      // La cota, de la T850 (cotas850); sin ella, la del perfil del sondeo
-      cotaEf: h.temperature_850hPa?.[i] != null ? Math.round(cotas850(h.temperature_850hPa[i]).ef)
-        : ind && ind.cotaEficiente !== null ? Math.round(d.elevation + ind.cotaEficiente) : null,
+      cotaEf: ind && ind.cotaEficiente !== null ? Math.round(d.elevation + ind.cotaEficiente) : null,   // la del perfil del sondeo
       presion: h.pressure_msl[i] ?? null, capa: capaBaja(h, i, d.elevation),
       // Para la nieve y la cota (tempNieve): T850, punto de rocío y presión en superficie
-      t850: h.temperature_850hPa?.[i] ?? null, td: h.dew_point_2m?.[i] ?? null, ps: h.surface_pressure?.[i] ?? null,
+      t850: h.temperature_850hPa?.[i] ?? null, z850: h.geopotential_height_850hPa?.[i] ?? null, td: h.dew_point_2m?.[i] ?? null, ps: h.surface_pressure?.[i] ?? null,
     };
   });
   console.log(`${nombre}: ${Object.keys(out).length} horas`);
@@ -294,10 +303,16 @@ async function temperaturas() {
     // 2-3 °C por encima de las otras (el 22/12/2026 salían 1,7 · 4,3 · 1,7 °C a las 15, 16 y 17 h)
     const mf = tempMF(+t), pr = Math.max(...[-3600, 0, 3600].map(d => tempMF(+t + d)?.pr ?? 0));
     if (mf && pr >= 0.1 && c > 0) c = 0;
-    out[t] = { t: r1(x.t + c), crudo: x.t, modelo: x.modelo, c };
+    out[t] = { t: r1(mf ? tAjustada(x.t + c, mf.t850, mf.z850, pr) : x.t + c), crudo: x.t, modelo: x.modelo, c };
   }
   console.log(`Temperatura: ${Object.values(out).filter(x => x.modelo === 'arome_hd').length} h del AROME HD y ${Object.values(out).filter(x => x.modelo === 'ecmwf').length} del europeo, corregidas`);
   return { h: out, clase, viento, presion };
+}
+
+/* Termómetro húmedo (°C) con la temperatura t ya ajustada; el rocío se mueve lo mismo que ella (misma humedad). Null si no cae nada. */
+function humedo(S, t, t0, td, ps, pr) {
+  if (!(pr > 0) || t === null || t === undefined) return null;
+  return td === null || td === undefined || ps === null || ps === undefined ? t : S.bulboHumedo(t, Math.min(td + t - t0, t), ps);
 }
 
 /* La nieve que ya hay en el suelo a la hora t0 (s): el mismo cálculo con lo que ha dado el europeo los 10 días de antes.
@@ -305,13 +320,13 @@ async function temperaturas() {
 async function nieveDeAntes(S, t0) {
   // Del europeo, como los escenarios (21/12/2026)
   const q = m => `https://api.open-meteo.com/v1/forecast?${new URLSearchParams({ latitude: LAT, longitude: LON, models: m,
-    hourly: 'temperature_2m,dew_point_2m,surface_pressure,precipitation,snowfall,temperature_850hPa', past_days: 10, forecast_days: 1, timeformat: 'unixtime' })}`;
+    hourly: 'temperature_2m,dew_point_2m,surface_pressure,precipitation,temperature_850hPa,geopotential_height_850hPa', past_days: 10, forecast_days: 1, timeformat: 'unixtime' })}`;
   const d = await pedir('ECMWF, nieve de antes', q('ecmwf_ifs025'), 'PREV_NIEVE') || await pedir('ECMWF 9 km, nieve de antes', q('ecmwf_ifs'), 'PREV_NIEVE');
   if (!d) return null;
   const h = d.hourly, ix = h.time.map((_, i) => i).filter(i => h.time[i] < t0), de = k => ix.map(i => (h[k] ? h[k][i] : null));
-  const t0s = de('temperature_2m'), td = de('dew_point_2m'), ps = de('surface_pressure'), sn0 = de('snowfall'), pr = de('precipitation'), t850 = de('temperature_850hPa');
-  const t = t0s, sn = sn0.map((x, i) => snCopos(x, pr[i], t850[i]));
-  const tw = t.map((x, i) => (sn[i] > 0 && x !== null && td[i] !== null && ps[i] !== null ? S.bulboHumedo(x, Math.min(td[i], x), ps[i]) : null));
+  const t0s = de('temperature_2m'), td = de('dew_point_2m'), ps = de('surface_pressure'), pr = de('precipitation'), t850 = de('temperature_850hPa'), z850 = de('geopotential_height_850hPa');
+  const t = t0s.map((x, i) => tAjustada(x, t850[i], z850[i], pr[i]));
+  const tw = t.map((x, i) => humedo(S, x, t0s[i], td[i], ps[i], pr[i])), sn = tw.map((x, i) => aguaNieve(pr[i] ?? 0, x) * CM);
   const { fin } = S.nieveEnSuelo(de('time'), t, sn, pr, { tw });
   console.log(`Nieve en el suelo al empezar: ${fin.cm.toFixed(1)} cm`);
   return fin;
@@ -326,7 +341,7 @@ async function nieveDeAntes(S, t0) {
 let detFallo = null;   // por qué no hay línea determinista (va al JSON publicado: el registro de GitHub no se ve sin sesión)
 async function determinista(S, previa, pasada, ultima) {
   if (!pasada) { detFallo = 'no se sabe la pasada del ensemble'; return null; }
-  const q = { latitude: LAT, longitude: LON, models: 'ecmwf_ifs025', hourly: 'temperature_2m,dew_point_2m,surface_pressure,precipitation,snowfall,temperature_850hPa', forecast_days: 5, timeformat: 'unixtime', timezone: TZ };
+  const q = { latitude: LAT, longitude: LON, models: 'ecmwf_ifs025', hourly: 'temperature_2m,dew_point_2m,surface_pressure,precipitation,temperature_850hPa,geopotential_height_850hPa', forecast_days: 5, timeformat: 'unixtime', timezone: TZ };
   let d = null;
   try { d = process.env.PREV_DET ? JSON.parse(fs.readFileSync(process.env.PREV_DET, 'utf8')) : await bajar(`https://single-runs-api.open-meteo.com/v1/forecast?${new URLSearchParams({ ...q, run: new Date(pasada * 1000).toISOString().slice(0, 16) })}`); }
   catch (e) { detFallo = `pasada suelta: ${e.message}`; console.log(`ECMWF HRES, pasada suelta: ${e.message}`); }
@@ -343,17 +358,16 @@ async function determinista(S, previa, pasada, ultima) {
   // hasta su hora va la determinista anterior, la que guarda la API normal (lo eligió él; es lo mismo que hace Open-Meteo
   // con los 51 escenarios en esas horas). Si no se puede bajar, la línea de hoy no sale entera y no se pinta
   if (!process.env.PREV_DET) await pedirNormal().catch(e => console.log(`ECMWF HRES, la anterior para la madrugada: ${e.message}`));
-  const V = ['temperature_2m', 'dew_point_2m', 'surface_pressure', 'precipitation', 'snowfall', 'temperature_850hPa'], filas = new Map();
+  const V = ['temperature_2m', 'dew_point_2m', 'surface_pressure', 'precipitation', 'temperature_850hPa', 'geopotential_height_850hPa'], filas = new Map();
   for (const [x, antes] of [[normal?.hourly, true], [d.hourly, false]]) {
     if (x?.time) x.time.forEach((t, i) => { if (antes ? t <= pasada : t > pasada || !filas.has(t)) filas.set(t, V.map(k => x[k]?.[i] ?? null)); });
   }
   const ts = [...filas.keys()].sort((a, z) => a - z), col = k => ts.map(t => filas.get(t)[V.indexOf(k)]);
   const h = { time: ts, ...Object.fromEntries(V.map(k => [k, col(k)])) };
-  // Todo del europeo, como los escenarios: su temperatura con la corrección (tEscenario), su T850 y su nieve
-  const td = h.dew_point_2m, pp = h.surface_pressure;
-  const t = h.temperature_2m.map((x, i) => tEscenario(x, h.time[i], h.precipitation[i]));
-  const sn = h.snowfall.map(x => x ?? 0);
-  const tw = t.map((x, i) => (sn[i] > 0 && x !== null ? (td[i] === null || pp[i] === null ? x : S.bulboHumedo(x, Math.min(td[i], x), pp[i])) : null));
+  // Todo del europeo, como los escenarios: su temperatura con la corrección, ajustada con su T850 (tEscenario)
+  const td = h.dew_point_2m, pp = h.surface_pressure, pr = h.precipitation;
+  const t = h.temperature_2m.map((x, i) => tEscenario(x, h.time[i], pr[i], h.temperature_850hPa[i], h.geopotential_height_850hPa[i]));
+  const tw = t.map((x, i) => humedo(S, x, h.temperature_2m[i], td[i], pp[i], pr[i])), sn = tw.map((x, i) => aguaNieve(pr[i] ?? 0, x) * CM);
   const suelo = S.nieveEnSuelo(h.time, t, sn, h.precipitation, { tw, inicio: previa });
   return new Map(h.time.map((x, i) => [x, { pr: h.precipitation[i], suelo: suelo[i] }]));
 }
@@ -384,10 +398,10 @@ async function ensemble(S, pasadaNueva, ultima) {
   const previa = await nieveDeAntes(S, h.time[0]);   // la que ya hay en el suelo al empezar
   const hres = await determinista(S, previa, pasada, ultima);   // la de la misma pasada que los escenarios
   // Las dos cotas (js/sondeo.js): la de nieve (caen copos: termómetro húmedo +1 °C) y la eficiente (cuaja: +0,5 °C)
-  const cotaEf = (m, i) => {
-    const ps = v('surface_pressure', m, i), t2 = v('temperature_2m', m, i), td2 = v('dew_point_2m', m, i);
-    if (ps === null || t2 === null || td2 === null) return null;
-    const pts = [{ z: 0, tw: S.bulboHumedo(t2, Math.min(td2, t2), ps) }];
+  const cotaEf = (m, i, tw) => {   // tw: el húmedo en el suelo, ya ajustado
+    const ps = v('surface_pressure', m, i);
+    if (ps === null || tw === null) return null;
+    const pts = [{ z: 0, tw }];
     for (const p of ENS_NIV) {
       if (p >= ps - 3) continue;
       const t = v(`temperature_${p}hPa`, m, i), rh = v(`relative_humidity_${p}hPa`, m, i), z = v(`geopotential_height_${p}hPa`, m, i);
@@ -433,17 +447,19 @@ async function ensemble(S, pasadaNueva, ultima) {
   // racha de cada dato son las de la hora anterior. Antes se cogía el de las t y el día contaba desde las 23 h de la víspera:
   // el jueves 17/12/2026 empezaba con la lluvia del miércoles de 23 a 24 h (lo vio él, 15/12/2026)
   const pos = new Map(h.time.map((t, i) => [t - 3600, i]));
-  // Todo de cada escenario del europeo (él, 21/12/2026: el AROME no tiene escenarios): su temperatura con nuestra corrección
-  // (tEscenario), su T850 (y con ella la cota; sin T850, la del perfil), su rocío, su presión y su nieve
+  // Todo de cada escenario del europeo (él, 21/12/2026: el AROME no tiene escenarios): su temperatura con nuestra corrección,
+  // ajustada con su T850 (tEscenario), y con ella la nieve, lo que cuaja y la cota
+  const nieveA = (pr, t2, t0, td2, ps, t) => {   // con esa temperatura en el suelo
+    const tw = humedo(S, t2, t0, td2, ps, pr), agua = aguaNieve(pr, tw);
+    return { tw, sn: agua * CM, cuaja: agua > 0 ? agua * S.parteCuaja(tw, t2, agua, t - 1800) : 0, nieva: tw !== null && tw < 2 ? pr : 0 };   // con el húmedo por debajo de 2 °C se ven caer copos, cuajen o no
+  };
   const hora = suf.map(m => h.time.map((t, i) => {
-    const pr = v('precipitation', m, i) ?? 0, t850 = v('temperature_850hPa', m, i);
-    const cs = pr >= 0.1 ? (t850 !== null ? cotas850(t850) : cotaEf(m, i)) : null, cota = cs ? cs.ef : null;
-    const td2 = v('dew_point_2m', m, i), ps = v('surface_pressure', m, i), sn = snCopos(v('snowfall', m, i));
-    const t2 = tEscenario(v('temperature_2m', m, i), t, pr);
-    const tw = sn > 0 && t2 !== null ? (td2 === null || ps === null ? t2 : S.bulboHumedo(t2, Math.min(td2, t2), ps)) : null;
-    const agua = sn / 0.7;                                             // mm que caen como nieve (Open-Meteo: 0,7 cm por mm)
-    const copos = cs !== null && cs.nv !== null && cs.nv <= ALTITUD;   // caen copos, cuajen o no
-    return { pr, sn, t: t2, tw, cuaja: tw === null ? 0 : agua * S.parteCuaja(tw, t2, agua, t - 1800), nieva: copos ? pr : tw !== null && tw < 2 ? Math.min(pr, agua) : 0,
+    const pr = v('precipitation', m, i) ?? 0, t850 = v('temperature_850hPa', m, i), z850 = v('geopotential_height_850hPa', m, i);
+    const t0 = v('temperature_2m', m, i), td2 = v('dew_point_2m', m, i), ps = v('surface_pressure', m, i);
+    const t2 = tEscenario(t0, t, pr, t850, z850), n = nieveA(pr, t2, t0, td2, ps, t);
+    const cs = pr >= 0.1 ? cotaEf(m, i, n.tw) : null, cota = cs ? cs.ef : null;
+    return { pr, sn: n.sn, t: t2, tw: n.tw, cuaja: n.cuaja, nieva: n.nieva,
+      duda: DUDA.map(k => (pr > 0 && t2 !== null ? { t: t2 + k, ...nieveA(pr, t2 + k, t0, td2, ps, t) } : { t: t2 === null ? null : t2 + k, tw: null, sn: 0, cuaja: 0, nieva: 0 })),
       racha: v('wind_gusts_10m', m, i) ?? 0, dir: v('wind_direction_10m', m, i), cota,
       ...(z => ({ iso: z ? z.iso : null, inv: z ? z.inv : null,
         // Lluvia engelante: precipitación con el suelo bajo cero y una capa de más de +1 °C por encima
@@ -452,6 +468,7 @@ async function ensemble(S, pasadaNueva, ultima) {
   // La nieve en el suelo (cm), hora a hora, en las horas ix de un escenario: desde cero o, con inicio, desde la que hay
   const suelo = (hs, ix, inicio = null) => S.nieveEnSuelo(ix.map(i => h.time[i]), ix.map(i => hs[i].t), ix.map(i => hs[i].sn), ix.map(i => hs[i].pr),
     { tw: ix.map(i => hs[i].tw), inicio });
+  const conDuda = hora.flatMap(hs => DUDA.map((_, k) => hs.map(x => ({ pr: x.pr, ...x.duda[k] }))));   // cada escenario, más frío y más templado
   const todas = h.time.map((_, i) => i);
   hora.forEach(hs => suelo(hs, todas, previa).forEach((cm, i) => { hs[i].suelo = cm; }));
   const pct = (a, p) => { const s = [...a].sort((x, y) => x - y); return s[Math.min(s.length - 1, Math.floor(p / 100 * s.length))]; };
@@ -483,19 +500,23 @@ async function ensemble(S, pasadaNueva, ultima) {
         inv: (is => (is.length ? Math.max(...is) : null))(x.map(y => y.inv).filter(c => c !== null)),   // hasta dónde llega, lo más
         eng: x.some(y => y.eng) };
     });
+    // La nieve, con la duda de la temperatura: 51 escenarios × 10
+    const nv = conDuda.map(hs => { const x = ix.map(i => hs[i]); return { cuaja: x.reduce((s, y) => s + y.cuaja, 0), nieva: x.reduce((s, y) => s + y.nieva, 0),
+      nieve: hay(x) ? Math.max(...suelo(hs, ix).map(c => c ?? 0)) : 0 }; });
+    const probN = f => Math.round(100 * nv.filter(f).length / nv.length);
     const n = por.length, prob = f => Math.round(100 * por.filter(f).length / n), cotas = por.map(x => x.cota).filter(c => c !== null);
     const umbral = um ?? (ix.length > 8 ? 1 : 0.5);   // en el día, 1 mm; en una franja de 6 h, medio
     const out = {
       p_lluvia: prob(x => x.lluvia >= umbral), lluvia_p50: r1(pct(por.map(x => x.lluvia), 50)), lluvia_p90: r1(pct(por.map(x => x.lluvia), 90)),
-      p_cuaja: prob(x => x.cuaja >= umbral),
+      p_cuaja: probN(x => x.cuaja >= umbral),
       // Que nieve en Hacinas (caigan copos, cuajen o no): con 0,2 litros como nieve ya se ve nevar (antes, medio en el día)
-      p_nieva: prob(x => x.nieva >= (um ?? 0.2)), nieve_p50: r1(pct(por.map(x => x.nieve), 50)), nieve_p90: r1(pct(por.map(x => x.nieve), 90)),
+      p_nieva: probN(x => x.nieva >= (um ?? 0.2)), nieve_p50: r1(pct(por.map(x => x.nieve), 50)), nieve_p90: r1(pct(por.map(x => x.nieve), 90)),
       // Probabilidad (% de escenarios) de llegar a cada umbral: lluvia en l/m², nieve nueva que cuaja en Hacinas en cm
       // (las dos, «o más»; la lluvia, 1, 10 y 20 en la web; la de 5 ya no se enseña. Lo pidió él, 14/12/2026)
       p_ll: Object.fromEntries([1, 5, 10, 20].map(u => [u, prob(x => x.lluvia >= u)])),
       lluvia_media: r1(por.reduce((s, x) => s + x.lluvia, 0) / n),   // la media (la web enseña la mediana, lluvia_p50, desde el 15/12/2026), el que menos da y el que más
       lluvia_min: r1(Math.min(...por.map(x => x.lluvia))), lluvia_max: r1(Math.max(...por.map(x => x.lluvia))),
-      p_nv: Object.fromEntries([1, 5, 10].map(u => [u, prob(x => x.nieve >= u)])),
+      p_nv: Object.fromEntries([1, 5, 10].map(u => [u, probN(x => x.nieve >= u)])),
       // Nieve en el suelo (cm), lo más de ese rato, con la que ya hubiera: la media, la mediana, el que menos y el que más
       suelo_media: r1(por.reduce((s, x) => s + x.suelo, 0) / n), suelo_p50: r1(pct(por.map(x => x.suelo), 50)), suelo_min: r1(Math.min(...por.map(x => x.suelo))), suelo_max: r1(Math.max(...por.map(x => x.suelo))),
       // Cota donde cuaja (la más baja de cada escenario en ese rato, solo de los que dan precipitación): la mediana
@@ -914,7 +935,7 @@ async function main() {
   const ensPasada = (await pasadaEuropeo(META_ENS))?.pasada;
   const [ar, ap] = [await horas(S, MODELOS[0]), await horas(S, MODELOS[1])], ry = await rayos();
   for (const [nombre, hs] of [['ARPEGE', ap], ['AROME', ar]]) {   // el AROME pisa al ARPEGE donde llega
-    for (const [t, x] of Object.entries(hs)) if (x.t !== null && x.t850 !== null) tempNieve.set(+t, { t2: x.t, td: x.td, ps: x.ps, t850: x.t850, pr: x.lluvia, modelo: nombre });
+    for (const [t, x] of Object.entries(hs)) if (x.t !== null && x.t850 !== null) tempNieve.set(+t, { t2: x.t, td: x.td, ps: x.ps, t850: x.t850, z850: x.z850, pr: x.lluvia, modelo: nombre });
   }
   console.log(`Temperatura para la nieve: ${[...tempNieve.values()].filter(x => x.modelo === 'AROME').length} h del AROME, ${[...tempNieve.values()].filter(x => x.modelo === 'ARPEGE').length} del ARPEGE`);
   const nie = await niebla(ahora).catch(e => { console.log(`Niebla: ${e.message}`); return null; });
