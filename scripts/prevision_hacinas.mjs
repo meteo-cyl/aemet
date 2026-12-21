@@ -61,7 +61,7 @@ let ensCrudo = null;   // {pasada, d}: el ensemble con el que se ha hecho, para 
 // El ensemble llega unas horas después que la determinista de la misma pasada: también rehace la predicción (16/12/2026)
 const META_ENS = process.env.PREV_META_ENS || 'https://ensemble-api.open-meteo.com/data/ecmwf_ifs025_ensemble/static/meta.json';
 const AGUANTA = 9 * 3600e3;   // si falta la temperatura de un modelo, se deja la publicada mientras no pase de 9 h
-const VERSION = 39;
+const VERSION = 40;
 const LLUVIA_ABUNDANTE = 15;   // l/m², mediana del ensemble (ver cieloDelDia)        // subirla cuando cambie el cálculo: así se rehace en el siguiente pase, sin esperar a un europeo nuevo
 const VERSION_TEMP = 39;   // la primera VERSION con el cálculo de temperatura de ahora: ponerla igual a VERSION solo si cambia ese cálculo
 const TZ = 'Europe/Madrid', H = 3600e3, DIAS = 4;
@@ -80,12 +80,13 @@ const CORR = JSON.parse(fs.readFileSync(new URL('../config/correccion_hacinas.js
  * el 51 % (con la temperatura real, el 52 %; sin tope, el 27 %); con +2 la temperatura queda 1,4 °C fría de media en esas
  * horas. Si da nieve de más, subirlo hacia +2,5. Con T850 > 0, nada.
  * Las cotas, de la T850, a mPorGrado metros por grado: la de cuajar a 1000 m con −1 y la de copos a 1000 m con 0. */
-const T850 = { cuaja: -1, copos: 0, mPorGrado: 150, tope: 1.8 };
+const T850 = { cuaja: -1, copos: 0, mPorGrado: 150, tope: 1.8, nieve: -0.5 };
 const tSuperficie = (t2, t850, pr) => (t2 !== null && t2 !== undefined && t850 !== null && t850 !== undefined && pr >= 0.1 && t850 <= T850.copos
   ? Math.min(t2, t850 + T850.tope) : t2);
-/* Si caen copos (T850 ≤ 0: la cota de copos en Hacinas o más abajo), todo lo que cae es nieve, como ya decía «nieva»; el
- * modelo, con su suelo más templado, la daba por lluvia. Lo que cuaja de ella lo decide el cálculo de siempre. */
-const snCopos = (sn, pr, t850) => (pr >= 0.1 && t850 !== null && t850 !== undefined && t850 <= T850.copos ? Math.max(sn ?? 0, pr * 0.7) : sn ?? 0);
+/* Con T850 ≤ −0,5 (T850.nieve), todo lo que cae es nieve; el modelo, con su suelo más templado, la daba por lluvia. Por
+ * encima, la nieve que dé el modelo (él, 21/12/2026: con ≤ 0 no puede ser, «en todo caso −0,5»). Lo que cuaja de ella lo
+ * decide el cálculo de siempre. */
+const snCopos = (sn, pr, t850) => (pr >= 0.1 && t850 !== null && t850 !== undefined && t850 <= T850.nieve ? Math.max(sn ?? 0, pr * 0.7) : sn ?? 0);
 /* La temperatura de Hacinas hora a hora, la misma que se enseña (con la de hoy fijada); la rellena main. */
 const tempHacinas = new Map();
 /* La temperatura para la nieve y la cota, del AROME (el del sondeo del visor) y, donde no llega, del ARPEGE; nunca del
