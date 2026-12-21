@@ -61,7 +61,7 @@ let ensCrudo = null;   // {pasada, d}: el ensemble con el que se ha hecho, para 
 // El ensemble llega unas horas después que la determinista de la misma pasada: también rehace la predicción (16/12/2026)
 const META_ENS = process.env.PREV_META_ENS || 'https://ensemble-api.open-meteo.com/data/ecmwf_ifs025_ensemble/static/meta.json';
 const AGUANTA = 9 * 3600e3;   // si falta la temperatura de un modelo, se deja la publicada mientras no pase de 9 h
-const VERSION = 36;
+const VERSION = 37;
 const LLUVIA_ABUNDANTE = 15;   // l/m², mediana del ensemble (ver cieloDelDia)        // subirla cuando cambie el cálculo: así se rehace en el siguiente pase, sin esperar a un europeo nuevo
 const VERSION_TEMP = 36;   // la primera VERSION con el cálculo de temperatura de ahora: ponerla igual a VERSION solo si cambia ese cálculo
 const TZ = 'Europe/Madrid', H = 3600e3, DIAS = 4;
@@ -77,12 +77,15 @@ const CORR = JSON.parse(fs.readFileSync(new URL('../config/correccion_hacinas.js
  * mira lo que cuaja (y lo que se funde) bajan como mucho a 2·(T850 + 1): 0 °C con −1 (cuaja todo), 1 °C con −0,5 (más o
  * menos la mitad) y 2 °C con 0 (nada). La temperatura que se enseña no se toca aquí.
  * Las cotas, también de la T850, a MPORGRADO metros por grado: la de cuajar a 1000 m con −1 y la de copos a 1000 m con 0. */
-const T850 = { cuaja: -1, copos: 0, mPorGrado: 150 };
+// parteNieve: qué parte de lo que cae cuenta como nieve (el resto, agua-nieve que no suma); margen: grados que se suman al
+// tope, para que con −1 no cuaje todo. Las dos, por él (21/12/2026): con todo nieve y el tope justo salían 4 cm seguros ese
+// día, y el AROME solo daba 0,1 cm. Hasta calibrarlas con lo que cuaje de verdad.
+const T850 = { cuaja: -1, copos: 0, mPorGrado: 150, parteNieve: 0.7, margen: 0.5 };
 function regla850(t850, pr, t2, tw, sn) {
   if (t850 === null || t850 === undefined || !(pr >= 0.1) || t850 > T850.copos) return { t: t2, tw, sn };
-  const tope = 2 * (t850 - T850.cuaja) / (T850.copos - T850.cuaja);
+  const tope = 2 * (t850 - T850.cuaja) / (T850.copos - T850.cuaja) + T850.margen;
   const t = t2 === null || t2 === undefined ? tope : Math.min(t2, tope);
-  return { t, tw: tw === null || tw === undefined ? t : Math.min(tw, t), sn: Math.max(sn ?? 0, pr * 0.7) };   // 0,7 cm por mm, como Open-Meteo
+  return { t, tw: tw === null || tw === undefined ? t : Math.min(tw, t), sn: Math.max(sn ?? 0, pr * 0.7 * T850.parteNieve) };   // 0,7 cm por mm, como Open-Meteo
 }
 /* La temperatura para la nieve y la cota, del AROME (el del sondeo del visor) y, donde no llega, del ARPEGE; nunca del
  * europeo mientras haya alguno de Météo-France (lo exigió él, 21/12/2026: ese día a las 12 h el sondeo del AROME daba
