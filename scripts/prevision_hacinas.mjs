@@ -61,41 +61,33 @@ let ensCrudo = null;   // {pasada, d}: el ensemble con el que se ha hecho, para 
 // El ensemble llega unas horas después que la determinista de la misma pasada: también rehace la predicción (16/12/2026)
 const META_ENS = process.env.PREV_META_ENS || 'https://ensemble-api.open-meteo.com/data/ecmwf_ifs025_ensemble/static/meta.json';
 const AGUANTA = 9 * 3600e3;   // si falta la temperatura de un modelo, se deja la publicada mientras no pase de 9 h
-const VERSION = 43;
+const VERSION = 44;
 const LLUVIA_ABUNDANTE = 15;   // l/m², mediana del ensemble (ver cieloDelDia)        // subirla cuando cambie el cálculo: así se rehace en el siguiente pase, sin esperar a un europeo nuevo
-const VERSION_TEMP = 41;   // la primera VERSION con el cálculo de temperatura de ahora: ponerla igual a VERSION solo si cambia ese cálculo
+const VERSION_TEMP = 44;   // la primera VERSION con el cálculo de temperatura de ahora: ponerla igual a VERSION solo si cambia ese cálculo
 const TZ = 'Europe/Madrid', H = 3600e3, DIAS = 4;
 const TODOS = [1000, 950, 925, 900, 850, 800, 750, 700, 650, 600, 550, 500, 450, 400, 350, 300, 250, 200, 150, 100];
 const SUPERFICIE = ['temperature_2m', 'dew_point_2m', 'relative_humidity_2m', 'precipitation', 'snowfall', 'wind_speed_10m',
   'wind_direction_10m', 'wind_gusts_10m', 'pressure_msl', 'surface_pressure', 'cape'];
 const CORR = JSON.parse(fs.readFileSync(new URL('../config/correccion_hacinas.json', import.meta.url), 'utf8'));
 
-/* Lo que cuaja se calcula como siempre (parteCuaja y nieveEnSuelo del visor, con su tabla NIEVE); lo único que cambia es la
- * temperatura que calculamos en el suelo de Hacinas, que es la misma que se enseña (lo pidió él, 21/12/2026: «el algoritmo
- * de cuajar no tiene que cambiar, lo que cambia es el cálculo de la temperatura en superficie, con el AROME y su T850»).
- * Esa temperatura: la del AROME HD (temperaturas()); con precipitación y T850 ≤ 0, sin corrección y como mucho T850 + tope
- * (con −1 arriba, 0,8 °C abajo como mucho: «con 3 °C abajo y −1 arriba ya tiene que sonarnos raro»). El tope de +1,8 lo
- * eligió él el 21/12/2026 (primero +1,5): ese día, con −1 arriba, la estación estaba a 0,3 °C y cuajaba. Con 396 horas de
- * 2024-2026 (precipitación y T850 ≤ +1), con T850 ≤ −1 «cuajaría» con +1,5 el 95 % de las horas, con +2 el 76 % y con +2,5
- * el 51 % (con la temperatura real, el 52 %; sin tope, el 27 %); con +2 la temperatura queda 1,4 °C fría de media en esas
- * horas. Si da nieve de más, subirlo hacia +2,5. Con T850 > 0, nada.
+/* Lo que cuaja se calcula como siempre (parteCuaja y nieveEnSuelo del visor, con su tabla NIEVE); lo único nuestro es la
+ * temperatura en el suelo de Hacinas (lo pidió él, 21/12/2026: «el algoritmo de cuajar no tiene que cambiar»): la del
+ * modelo con su corrección, sin subirla en las horas con precipitación.
+ * Sin tope por la T850 (lo quitó él, 21/12/2026, haya o no haya viento): ese día se había puesto uno, con precipitación
+ * como mucho T850 + 1,8, y para el 22 a las 12 h daba 1,0 °C con el AROME HD en 3,2 y los demás modelos entre 2,9 y 3,7.
  * Las cotas, de la T850, a mPorGrado metros por grado: la de cuajar a 1000 m con −1 y la de copos a 1000 m con 0. */
-const T850 = { cuaja: -1, copos: 0, mPorGrado: 150, tope: 1.8 };
-// Por encima de 0 el tope no desaparece de golpe (el 22/12/2026 salían 1,7 · 4,3 · 1,7 °C a las 15, 16 y 17 h con la T850 en
-// −0,1 · +0,2 · −0,1): se va soltando, 3 °C más por cada grado (con +0,5, T850 + 3,3; con +1, T850 + 4,8; con más, nada)
-const tSuperficie = (t2, t850, pr) => (t2 !== null && t2 !== undefined && t850 !== null && t850 !== undefined && pr >= 0.1 && t850 <= 1
-  ? Math.min(t2, t850 + T850.tope + 3 * Math.max(0, t850 - T850.copos)) : t2);
+const T850 = { cuaja: -1, copos: 0, mPorGrado: 150 };
 /* La nieve que cae, la del modelo, como siempre: lo único que calculamos nosotros es la temperatura en el suelo (él,
  * 21/12/2026: «lo que tenemos que calcular es bien la temperatura en superficie y nada más»). */
 const snCopos = sn => sn ?? 0;
 /* La corrección del europeo (°C) en cada hora, con su tabla, para los escenarios y su determinista: Map t (s) → °C. La
  * rellena temperaturas(). En los escenarios, todo es del europeo (él, 21/12/2026: el AROME no tiene escenarios): su
- * temperatura con esta corrección (sin subir si en ese escenario llueve), su T850 (tope de tSuperficie) y su nieve. */
+ * temperatura con esta corrección (sin subir si en ese escenario llueve), su T850 y su nieve. */
 const corrEu = new Map();
-const tEscenario = (t2, t, pr, t850) => {
+const tEscenario = (t2, t, pr) => {
   if (t2 === null || t2 === undefined) return t2;
   const c = corrEu.get(t) ?? 0;
-  return tSuperficie(t2 + (pr >= 0.1 && c > 0 ? 0 : c), t850, pr);
+  return t2 + (pr >= 0.1 && c > 0 ? 0 : c);
 };
 /* La temperatura para la nieve y la cota, del AROME (el del sondeo del visor) y, donde no llega, del ARPEGE; nunca del
  * europeo mientras haya alguno de Météo-France (lo exigió él, 21/12/2026: ese día a las 12 h el sondeo del AROME daba
@@ -302,8 +294,7 @@ async function temperaturas() {
     // 2-3 °C por encima de las otras (el 22/12/2026 salían 1,7 · 4,3 · 1,7 °C a las 15, 16 y 17 h)
     const mf = tempMF(+t), pr = Math.max(...[-3600, 0, 3600].map(d => tempMF(+t + d)?.pr ?? 0));
     if (mf && pr >= 0.1 && c > 0) c = 0;
-    // y como mucho T850 + T850.tope (tSuperficie)
-    out[t] = { t: r1(mf ? tSuperficie(x.t + c, mf.t850, pr) : x.t + c), crudo: x.t, modelo: x.modelo, c };
+    out[t] = { t: r1(x.t + c), crudo: x.t, modelo: x.modelo, c };
   }
   console.log(`Temperatura: ${Object.values(out).filter(x => x.modelo === 'arome_hd').length} h del AROME HD y ${Object.values(out).filter(x => x.modelo === 'ecmwf').length} del europeo, corregidas`);
   return { h: out, clase, viento, presion };
@@ -312,14 +303,14 @@ async function temperaturas() {
 /* La nieve que ya hay en el suelo a la hora t0 (s): el mismo cálculo con lo que ha dado el europeo los 10 días de antes.
  * {swe (mm de agua), cm} o null si no hay datos (entonces se empieza sin nieve). */
 async function nieveDeAntes(S, t0) {
-  // Del europeo, como los escenarios (21/12/2026), con el tope de tSuperficie
+  // Del europeo, como los escenarios (21/12/2026)
   const q = m => `https://api.open-meteo.com/v1/forecast?${new URLSearchParams({ latitude: LAT, longitude: LON, models: m,
     hourly: 'temperature_2m,dew_point_2m,surface_pressure,precipitation,snowfall,temperature_850hPa', past_days: 10, forecast_days: 1, timeformat: 'unixtime' })}`;
   const d = await pedir('ECMWF, nieve de antes', q('ecmwf_ifs025'), 'PREV_NIEVE') || await pedir('ECMWF 9 km, nieve de antes', q('ecmwf_ifs'), 'PREV_NIEVE');
   if (!d) return null;
   const h = d.hourly, ix = h.time.map((_, i) => i).filter(i => h.time[i] < t0), de = k => ix.map(i => (h[k] ? h[k][i] : null));
   const t0s = de('temperature_2m'), td = de('dew_point_2m'), ps = de('surface_pressure'), sn0 = de('snowfall'), pr = de('precipitation'), t850 = de('temperature_850hPa');
-  const t = t0s.map((x, i) => tSuperficie(x, t850[i], pr[i])), sn = sn0.map((x, i) => snCopos(x, pr[i], t850[i]));
+  const t = t0s, sn = sn0.map((x, i) => snCopos(x, pr[i], t850[i]));
   const tw = t.map((x, i) => (sn[i] > 0 && x !== null && td[i] !== null && ps[i] !== null ? S.bulboHumedo(x, Math.min(td[i], x), ps[i]) : null));
   const { fin } = S.nieveEnSuelo(de('time'), t, sn, pr, { tw });
   console.log(`Nieve en el suelo al empezar: ${fin.cm.toFixed(1)} cm`);
@@ -358,9 +349,9 @@ async function determinista(S, previa, pasada, ultima) {
   }
   const ts = [...filas.keys()].sort((a, z) => a - z), col = k => ts.map(t => filas.get(t)[V.indexOf(k)]);
   const h = { time: ts, ...Object.fromEntries(V.map(k => [k, col(k)])) };
-  // Todo del europeo, como los escenarios: su temperatura con la corrección y el tope (tEscenario), su T850 y su nieve
+  // Todo del europeo, como los escenarios: su temperatura con la corrección (tEscenario), su T850 y su nieve
   const td = h.dew_point_2m, pp = h.surface_pressure;
-  const t = h.temperature_2m.map((x, i) => tEscenario(x, h.time[i], h.precipitation[i], h.temperature_850hPa[i]));
+  const t = h.temperature_2m.map((x, i) => tEscenario(x, h.time[i], h.precipitation[i]));
   const sn = h.snowfall.map(x => x ?? 0);
   const tw = t.map((x, i) => (sn[i] > 0 && x !== null ? (td[i] === null || pp[i] === null ? x : S.bulboHumedo(x, Math.min(td[i], x), pp[i])) : null));
   const suelo = S.nieveEnSuelo(h.time, t, sn, h.precipitation, { tw, inicio: previa });
@@ -443,12 +434,12 @@ async function ensemble(S, pasadaNueva, ultima) {
   // el jueves 17/12/2026 empezaba con la lluvia del miércoles de 23 a 24 h (lo vio él, 15/12/2026)
   const pos = new Map(h.time.map((t, i) => [t - 3600, i]));
   // Todo de cada escenario del europeo (él, 21/12/2026: el AROME no tiene escenarios): su temperatura con nuestra corrección
-  // y el tope (tEscenario), su T850 (y con ella la cota; sin T850, la del perfil), su rocío, su presión y su nieve
+  // (tEscenario), su T850 (y con ella la cota; sin T850, la del perfil), su rocío, su presión y su nieve
   const hora = suf.map(m => h.time.map((t, i) => {
     const pr = v('precipitation', m, i) ?? 0, t850 = v('temperature_850hPa', m, i);
     const cs = pr >= 0.1 ? (t850 !== null ? cotas850(t850) : cotaEf(m, i)) : null, cota = cs ? cs.ef : null;
     const td2 = v('dew_point_2m', m, i), ps = v('surface_pressure', m, i), sn = snCopos(v('snowfall', m, i));
-    const t2 = tEscenario(v('temperature_2m', m, i), t, pr, t850);
+    const t2 = tEscenario(v('temperature_2m', m, i), t, pr);
     const tw = sn > 0 && t2 !== null ? (td2 === null || ps === null ? t2 : S.bulboHumedo(t2, Math.min(td2, t2), ps)) : null;
     const agua = sn / 0.7;                                             // mm que caen como nieve (Open-Meteo: 0,7 cm por mm)
     const copos = cs !== null && cs.nv !== null && cs.nv <= ALTITUD;   // caen copos, cuajen o no
