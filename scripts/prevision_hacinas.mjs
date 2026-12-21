@@ -61,7 +61,7 @@ let ensCrudo = null;   // {pasada, d}: el ensemble con el que se ha hecho, para 
 // El ensemble llega unas horas después que la determinista de la misma pasada: también rehace la predicción (16/12/2026)
 const META_ENS = process.env.PREV_META_ENS || 'https://ensemble-api.open-meteo.com/data/ecmwf_ifs025_ensemble/static/meta.json';
 const AGUANTA = 9 * 3600e3;   // si falta la temperatura de un modelo, se deja la publicada mientras no pase de 9 h
-const VERSION = 46;
+const VERSION = 47;
 const LLUVIA_ABUNDANTE = 15;   // l/m², mediana del ensemble (ver cieloDelDia)        // subirla cuando cambie el cálculo: así se rehace en el siguiente pase, sin esperar a un europeo nuevo
 const VERSION_TEMP = 46;   // la primera VERSION con el cálculo de temperatura de ahora: ponerla igual a VERSION solo si cambia ese cálculo
 const TZ = 'Europe/Madrid', H = 3600e3, DIAS = 4;
@@ -196,12 +196,19 @@ async function pedir(nombre, url, prueba) {
 }
 
 /* Temperatura hora a hora corregida: {t (s): {t, modelo}} y, por fecha, el tipo de noche y de día y la corrección.
- * La temperatura es la del AROME HD los días que cubre enteros y la del europeo (ECMWF IFS) los demás (él, 21/12/2026; del 13 al
- * 21/12, la del europeo los tres días; antes, AROME HD hoy y mañana).
+ * La temperatura es la del europeo (ECMWF IFS) todos los días (él, 21/12/2026).
  * Con 1.025 días (previsión de la víspera) acierta igual: error de la mínima, 1,4 °C los dos; de la máxima, 0,9 los dos.
  * Se corrige «sin pasarse», con tres cuartas partes de la tabla (CORRIGE): 1,5 y 1,0 °C; sin corregir serían 2,3 y 1,8.
  * Las nubes y el viento que eligen la corrección, también del europeo (con ellos se hizo la tabla). */
 const CORRIGE = 0.75;
+/* Máxima de verano (1 de junio a 22 de septiembre). La regla es suya, de experiencia (21/12/2026): «con una ISO 20, 29 y pico;
+ * con una 25, 34; con una 31, 40», o sea, la T850 de 14 a 17 h más 9,3 °C. Con 276 días de jun-ago de 2024-2026 sale
+ * 1,01·T850 + 9,1. La máxima es la media entre la del europeo, con su corrección entera (sin CORRIGE ni apagarla con nubes:
+ * se quedaba 0,6 °C corta, y 2,1 con más del 70 % de nubes), y la de la regla; y nunca fuera de T850 + min … T850 + max («42 °C
+ * con una ISO 30 o 32 con una ISO 20 no se puede dar»; el 95 % de los días reales no pasa de +11,1). */
+const VERANO = { suma: 9.3, peso: 0.5, min: 7, max: 11 };
+const esVerano = d => d.slice(5) >= '06-01' && d.slice(5) <= '09-22';   // d: AAAA-MM-DD
+const maximaVerano = (m, t850) => Math.max(t850 + VERANO.min, Math.min(t850 + VERANO.max, m + VERANO.peso * (t850 + VERANO.suma - m)));
 // Con nubes altas, la corrección de la mínima un poco rebajada (un 10 % con todo el cielo de cirros): lo pidió él, 14/12/2026.
 // No subirla: en 78 noches rasas con altas la mínima prevista ya se queda 1,0 °C por encima de la real sin rebajar (1,4 con un 20 %).
 const REBAJA_ALTAS = 0.1;
@@ -260,11 +267,12 @@ async function temperaturas() {
       const nub = media(x.dia.c) / 100, w = Math.min(media(x.dia.v), 25) / 10, s = media(x.dia.s), o = media(x.dia.o);
       const sur = s || o ? Math.max(0, s / Math.hypot(s, o)) : 0;
       const inv = ep === 'invierno' ? 1 : 0;   // en invierno, nubes y viento pesan distinto
-      const sube = k => Math.max(0, k[ep] + (k.nubes + inv * k.invierno_nubes) * nub + (k.viento + inv * k.invierno_viento) * w + k.viento_sur * w * sur);
+      const ver = esVerano(d), em = ver ? 'verano' : ep;
+      const sube = k => Math.max(0, k[em] + (k.nubes + inv * k.invierno_nubes) * nub + (k.viento + inv * k.invierno_viento) * w + k.viento_sur * w * sur);
       // Solo si hay sol: con el cielo tapado del todo no se sube (él, 21/12/2026). Entera hasta el 70 % de nubes (11-17 h),
-      // nada desde el 90 %, y entre medias en proporción
+      // nada desde el 90 %, y entre medias en proporción. En verano no se apaga (ver VERANO)
       const sol = Math.max(0, Math.min(1, (90 - media(x.dia.c)) / 20));
-      c.dia = { tipo: k, ecmwf: sol * CORRIGE * sube(CORR.ecmwf.max) };
+      c.dia = { tipo: k, ecmwf: (ver ? 1 : sol * CORRIGE) * sube(CORR.ecmwf.max) };
     }
     clase[d] = c;
   }
@@ -289,6 +297,23 @@ async function temperaturas() {
     const mf = ec.get(+t), pr = Math.max(...[-3600, 0, 3600].map(d => ec.get(+t + d)?.pr ?? 0));
     if (mf && pr >= 0.1 && c > 0) c = 0;
     out[t] = { t: r1(mf ? tAjustada(x.t + c, mf.t850, mf.z850, pr) : x.t + c), crudo: x.t, modelo: x.modelo, c };
+  }
+  // En verano, la máxima con la regla de la T850 (VERANO): lo que hay que subir o bajar, entero de 11 a 17 h y poco a poco antes y
+  // después, para no cortar la curva. Las horas con precipitación, como siempre, no se suben
+  const porDia = {};
+  for (const t of Object.keys(out)) (porDia[dia(t * 1000)] ??= []).push(+t);
+  for (const [d, ts] of Object.entries(porDia)) {
+    if (!esVerano(d)) continue;
+    const de = (a, z) => ts.filter(t => { const hr = horaDe(t * 1000); return hr >= a && hr <= z; });
+    const iso = de(14, 17).map(t => ec.get(t)?.t850).filter(v => v != null);
+    if (iso.length < 4 || de(11, 17).length < 7) continue;   // sin la tarde entera, se queda la del europeo
+    const t850 = media(iso), m = Math.max(...ts.map(t => out[t].t)), cambio = maximaVerano(m, t850) - m;
+    for (const t of ts) {
+      const hr = horaDe(t * 1000), w = hr <= 8 ? 0 : hr < 11 ? (hr - 8) / 3 : hr <= 17 ? 1 : (24 - hr) / 7;
+      const llueve = [-3600, 0, 3600].some(k => (ec.get(t + k)?.pr ?? 0) >= 0.1);
+      if (!(llueve && cambio > 0)) out[t].t = r1(Math.min(out[t].t + w * cambio, t850 + VERANO.max));
+    }
+    console.log(`Máxima de verano del ${d}: T850 ${r1(t850)}; de ${m} (europeo) a ${Math.max(...ts.map(t => out[t].t))}`);
   }
   console.log(`Temperatura: ${Object.keys(out).length} h del europeo, corregidas`);
   return { h: out, clase, viento, presion };
