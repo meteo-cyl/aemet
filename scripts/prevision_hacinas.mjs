@@ -117,13 +117,25 @@ const esTercero = t => dia(t * 1000) >= TERCERO;
 const r1 = x => Math.round(x * 10) / 10;
 
 /* Hasta 3 intentos: el 13/12/2026 a las 0:20 falló un momento la descarga de la temperatura y salió sin corregir. */
+// Open-Meteo frena a veces las máquinas de GitHub, que comparten muchos (HTTP 429, «demasiadas peticiones»): el 21/12/2026
+// a las 14:20 no llegó casi nada y se quedó la predicción anterior. A la primera vez se espera un minuto entero (su límite
+// más corto es por minuto) y se repite; si después sigue diciendo 429, ya no se espera más (el paso tiene 3 minutos)
+let pausa429 = 0;   // 0: no ha hecho falta; 1: ya se esperó
 async function bajar(url, binario = false) {
   for (let k = 1; ; k++) {
     try {
       const r = await fetch(url, { headers: { 'User-Agent': 'visor-meteo-cyl (proyecto personal sin animo de lucro)' }, signal: AbortSignal.timeout(20000) });
-      if (!r.ok) throw new Error(`HTTP ${r.status} (${url.split('?')[0]})`);
+      if (!r.ok) throw Object.assign(new Error(`HTTP ${r.status} (${url.split('?')[0]})`), { status: r.status });
       return binario ? Buffer.from(await r.arrayBuffer()) : await r.json();
     } catch (e) {
+      if (e.status === 429) {
+        if (pausa429) throw e;
+        pausa429 = 1;
+        console.log(`${e.message}: se espera un minuto y se repite`);
+        await new Promise(f => setTimeout(f, 61000));
+        k--;
+        continue;
+      }
       if (k === 3) throw e;
       await new Promise(f => setTimeout(f, k * 4000));
     }
