@@ -74,13 +74,13 @@ const CORR = JSON.parse(fs.readFileSync(new URL('../config/correccion_hacinas.js
  * temperatura que calculamos en el suelo de Hacinas, que es la misma que se enseña (lo pidió él, 21/12/2026: «el algoritmo
  * de cuajar no tiene que cambiar, lo que cambia es el cálculo de la temperatura en superficie, con el AROME y su T850»).
  * Esa temperatura: la del AROME HD (temperaturas()); con precipitación y T850 ≤ 0, sin corrección y como mucho T850 + tope
- * (con −1 arriba, 0,5 °C abajo como mucho: «con 3 °C abajo y −1 arriba ya tiene que sonarnos raro»). El tope de +1,5 lo
- * eligió él el 21/12/2026: ese día, con −1 arriba, la estación estaba a 0,3 °C y cuajaba, y solo +1,5 lo acertaba. Con 396
- * horas de 2024-2026 (precipitación y T850 ≤ +1) es más frío de lo que suele ser: con T850 ≤ −1 «cuajaría» el 95 % de las
- * horas (con la temperatura real, el 52 %; con +2,5, el 51 %; sin tope, el 27 %) y la temperatura queda 1,8 °C fría de media
- * en esas horas. Si da nieve de más, subirlo hacia +2,5. Con T850 > 0, nada.
+ * (con −1 arriba, 0,8 °C abajo como mucho: «con 3 °C abajo y −1 arriba ya tiene que sonarnos raro»). El tope de +1,8 lo
+ * eligió él el 21/12/2026 (primero +1,5): ese día, con −1 arriba, la estación estaba a 0,3 °C y cuajaba. Con 396 horas de
+ * 2024-2026 (precipitación y T850 ≤ +1), con T850 ≤ −1 «cuajaría» con +1,5 el 95 % de las horas, con +2 el 76 % y con +2,5
+ * el 51 % (con la temperatura real, el 52 %; sin tope, el 27 %); con +2 la temperatura queda 1,4 °C fría de media en esas
+ * horas. Si da nieve de más, subirlo hacia +2,5. Con T850 > 0, nada.
  * Las cotas, de la T850, a mPorGrado metros por grado: la de cuajar a 1000 m con −1 y la de copos a 1000 m con 0. */
-const T850 = { cuaja: -1, copos: 0, mPorGrado: 150, tope: 1.5 };
+const T850 = { cuaja: -1, copos: 0, mPorGrado: 150, tope: 1.8 };
 const tSuperficie = (t2, t850, pr) => (t2 !== null && t2 !== undefined && t850 !== null && t850 !== undefined && pr >= 0.1 && t850 <= T850.copos
   ? Math.min(t2, t850 + T850.tope) : t2);
 /* Si caen copos (T850 ≤ 0: la cota de copos en Hacinas o más abajo), todo lo que cae es nieve, como ya decía «nieva»; el
