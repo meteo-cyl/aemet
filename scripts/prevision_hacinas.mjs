@@ -61,9 +61,9 @@ let ensCrudo = null;   // {pasada, d}: el ensemble con el que se ha hecho, para 
 // El ensemble llega unas horas después que la determinista de la misma pasada: también rehace la predicción (16/12/2026)
 const META_ENS = process.env.PREV_META_ENS || 'https://ensemble-api.open-meteo.com/data/ecmwf_ifs025_ensemble/static/meta.json';
 const AGUANTA = 9 * 3600e3;   // si falta la temperatura de un modelo, se deja la publicada mientras no pase de 9 h
-const VERSION = 40;
+const VERSION = 41;
 const LLUVIA_ABUNDANTE = 15;   // l/m², mediana del ensemble (ver cieloDelDia)        // subirla cuando cambie el cálculo: así se rehace en el siguiente pase, sin esperar a un europeo nuevo
-const VERSION_TEMP = 39;   // la primera VERSION con el cálculo de temperatura de ahora: ponerla igual a VERSION solo si cambia ese cálculo
+const VERSION_TEMP = 41;   // la primera VERSION con el cálculo de temperatura de ahora: ponerla igual a VERSION solo si cambia ese cálculo
 const TZ = 'Europe/Madrid', H = 3600e3, DIAS = 4;
 const TODOS = [1000, 950, 925, 900, 850, 800, 750, 700, 650, 600, 550, 500, 450, 400, 350, 300, 250, 200, 150, 100];
 const SUPERFICIE = ['temperature_2m', 'dew_point_2m', 'relative_humidity_2m', 'precipitation', 'snowfall', 'wind_speed_10m',
@@ -81,8 +81,10 @@ const CORR = JSON.parse(fs.readFileSync(new URL('../config/correccion_hacinas.js
  * horas. Si da nieve de más, subirlo hacia +2,5. Con T850 > 0, nada.
  * Las cotas, de la T850, a mPorGrado metros por grado: la de cuajar a 1000 m con −1 y la de copos a 1000 m con 0. */
 const T850 = { cuaja: -1, copos: 0, mPorGrado: 150, tope: 1.8, nieve: -0.5 };
-const tSuperficie = (t2, t850, pr) => (t2 !== null && t2 !== undefined && t850 !== null && t850 !== undefined && pr >= 0.1 && t850 <= T850.copos
-  ? Math.min(t2, t850 + T850.tope) : t2);
+// Por encima de 0 el tope no desaparece de golpe (el 22/12/2026 salían 1,7 · 4,3 · 1,7 °C a las 15, 16 y 17 h con la T850 en
+// −0,1 · +0,2 · −0,1): se va soltando, 3 °C más por cada grado (con +0,5, T850 + 3,3; con +1, T850 + 4,8; con más, nada)
+const tSuperficie = (t2, t850, pr) => (t2 !== null && t2 !== undefined && t850 !== null && t850 !== undefined && pr >= 0.1 && t850 <= 1
+  ? Math.min(t2, t850 + T850.tope + 3 * Math.max(0, t850 - T850.copos)) : t2);
 /* Con T850 ≤ −0,5 (T850.nieve), todo lo que cae es nieve; el modelo, con su suelo más templado, la daba por lluvia. Por
  * encima, la nieve que dé el modelo (él, 21/12/2026: con ≤ 0 no puede ser, «en todo caso −0,5»). Lo que cuaja de ella lo
  * decide el cálculo de siempre. */
@@ -255,7 +257,10 @@ async function temperaturas() {
       const sur = s || o ? Math.max(0, s / Math.hypot(s, o)) : 0;
       const inv = ep === 'invierno' ? 1 : 0;   // en invierno, nubes y viento pesan distinto
       const sube = k => Math.max(0, k[ep] + (k.nubes + inv * k.invierno_nubes) * nub + (k.viento + inv * k.invierno_viento) * w + k.viento_sur * w * sur);
-      c.dia = { tipo: k, ecmwf: CORRIGE * sube(CORR.ecmwf.max), arome_hd: CORRIGE * sube(CORR.arome_hd.max) };
+      // Solo si hay sol: con el cielo tapado del todo no se sube (él, 21/12/2026). Entera hasta el 70 % de nubes (11-17 h),
+      // nada desde el 90 %, y entre medias en proporción
+      const sol = Math.max(0, Math.min(1, (90 - media(x.dia.c)) / 20));
+      c.dia = { tipo: k, ecmwf: sol * CORRIGE * sube(CORR.ecmwf.max), arome_hd: sol * CORRIGE * sube(CORR.arome_hd.max) };
     }
     clase[d] = c;
   }
@@ -268,12 +273,15 @@ async function temperaturas() {
     const cn = clase[d]?.noche?.[x.modelo] ?? 0, cd = clase[d]?.dia?.[x.modelo] ?? cn;
     const cn2 = clase[sig]?.noche?.[x.modelo] ?? cn;
     let c = hr <= 8 ? cn : hr < 11 ? cn + (cd - cn) * (hr - 8) / 3 : hr <= 17 ? cd : cd + (cn2 - cd) * (hr - 17) / 7;
-    // Con precipitación y frío arriba (T850 ≤ 0, del AROME/ARPEGE: tempNieve) no se corrige: en esas horas la corrección
-    // dejaba la temperatura 0,4-0,7 °C demasiado alta (estudio del 21/12/2026, 47 días); entre 0 y +1 °C, en proporción
-    const mf = tempMF(+t);
-    if (mf && mf.pr >= 0.1 && mf.t850 < 1 && c > 0) c *= Math.max(0, mf.t850);
+    // En las horas con precipitación (del AROME/ARPEGE: tempNieve) no se sube nunca: con el cielo cubierto y lloviendo, el
+    // modelo ya da la temperatura alta, no baja (él, 21/12/2026). Con 546 horas de día (11-17 h) lloviendo de 2024-2026, el
+    // AROME HD de la víspera ya iba +0,5 °C por encima de la real, con cualquier T850 (el europeo, +0,2 a +0,8)
+    // La precipitación, la más alta de esa hora y las de al lado: una hora seca suelta en medio de la lluvia no puede saltar
+    // 2-3 °C por encima de las otras (el 22/12/2026 salían 1,7 · 4,3 · 1,7 °C a las 15, 16 y 17 h)
+    const mf = tempMF(+t), pr = Math.max(...[-3600, 0, 3600].map(d => tempMF(+t + d)?.pr ?? 0));
+    if (mf && pr >= 0.1 && c > 0) c = 0;
     // y como mucho T850 + T850.tope (tSuperficie)
-    out[t] = { t: r1(mf ? tSuperficie(x.t + c, mf.t850, mf.pr) : x.t + c), crudo: x.t, modelo: x.modelo, c };
+    out[t] = { t: r1(mf ? tSuperficie(x.t + c, mf.t850, pr) : x.t + c), crudo: x.t, modelo: x.modelo, c };
   }
   console.log(`Temperatura: ${Object.values(out).filter(x => x.modelo === 'arome_hd').length} h del AROME HD y ${Object.values(out).filter(x => x.modelo === 'ecmwf').length} del europeo, corregidas`);
   return { h: out, clase, viento, presion };
