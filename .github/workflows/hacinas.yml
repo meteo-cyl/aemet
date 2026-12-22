@@ -1,0 +1,111 @@
+# Previsión automática de Hacinas para el apartado «Predicción» de MeteoHacinas (scripts/prevision_hacinas.mjs): cielo,
+# niebla, temperatura, lluvia, nieve, tormenta y viento, cuando sale un europeo nuevo (y su HARMONIE). Va a la rama
+# «hacinas» (hacinas.json, sin historial) y MeteoHacinas la lee de ahí. Si no hay nada nuevo, acaba en unos segundos.
+#
+# Aparte de «AEMET» desde el 22/12/2026 (lo pidió él): iba detrás de la descarga de las estaciones y, si esa fallaba,
+# no salía, aunque no usa nada de ella. Se lanza a la vez que «AEMET» (cada 10 minutos, workflow_run «requested»: al
+# pedirse, sin esperar a que acabe ni mirar cómo le va). La programación de GitHub es de reserva, por si no la lanza
+# el hosting. Del hosting solo necesita el sondeo.js del visor (allí va cifrado), y solo cuando toca calcular.
+
+name: Previsión de Hacinas
+
+on:
+  workflow_run:
+    workflows: [AEMET]
+    types: [requested]
+  schedule:
+    - cron: "25 * * * *"
+  workflow_dispatch:
+  # Y al cambiar el programa, su configuración o este fichero, para que salga enseguida
+  push:
+    branches: [main]
+    paths:
+      - .github/workflows/hacinas.yml
+      - scripts/prevision_hacinas.mjs
+      - config/correccion_hacinas.json
+      - config/niebla_hacinas.json
+
+concurrency:
+  group: hacinas
+  cancel-in-progress: false
+
+permissions:
+  contents: write
+  actions: read
+  issues: write
+
+jobs:
+  hacinas:
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    env:
+      PYTHONUNBUFFERED: "1"
+      PIP_DISABLE_PIP_VERSION_CHECK: "1"
+    steps:
+      - uses: actions/checkout@v7
+
+      - name: ¿Toca calcularla?
+        id: toca
+        run: if node scripts/prevision_hacinas.mjs --toca; then echo "si=1" >> "$GITHUB_OUTPUT"; fi
+
+      # El FTP del hosting a ratos no contesta: tres intentos
+      - name: Bajar el sondeo del visor
+        if: steps.toca.outputs.si == '1'
+        timeout-minutes: 4
+        env:
+          VISOR_PASSWORD: ${{ secrets.VISOR_PASSWORD }}
+          FTP_HOST: ${{ secrets.FTP_HOST }}
+          FTP_USER: ${{ secrets.FTP_USER }}
+          FTP_PASSWORD: ${{ secrets.FTP_PASSWORD }}
+          FTP_DIR: ${{ vars.FTP_DIR }}
+        run: |
+          python3 -c "import cryptography" 2>/dev/null || python3 -m pip install -q --user --break-system-packages --only-binary=:all: "cryptography>=42"
+          for i in 1 2 3; do
+            if python3 scripts/avisos_hosting.py bajar /tmp/avisos; then exit 0; fi
+            sleep 15
+          done
+          exit 1
+
+      - name: Calcularla
+        if: steps.toca.outputs.si == '1'
+        timeout-minutes: 3
+        run: node scripts/prevision_hacinas.mjs /tmp/avisos/sondeo.js /tmp/hacinas
+
+      - name: Publicarla (rama hacinas)
+        if: steps.toca.outputs.si == '1'
+        run: |
+          cd /tmp/hacinas
+          git init -q -b hacinas
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add -A
+          git commit -q -m "Previsión de Hacinas $(date -u +%Y-%m-%dT%H:%MZ)"
+          git push -q --force "https://x-access-token:${{ github.token }}@github.com/${{ github.repository }}.git" hacinas
+
+      - name: Avisar si falla 3 veces seguidas
+        if: ${{ !cancelled() }}
+        uses: actions/github-script@v7
+        env:
+          FALLO: ${{ job.status == 'failure' && '1' || '' }}
+        with:
+          script: |
+            // Un correo solo si falla 3 veces seguidas: abre una issue (GitHub avisa de ella por correo) y la cierra
+            // cuando vuelve a ir bien. Los correos de GitHub de cada fallo suelto se quitan (lo pidió él, 16/12/2026)
+            const { owner, repo } = context.repo;
+            const fallo = !!process.env.FALLO, enlace = `${context.serverUrl}/${owner}/${repo}/actions/runs/${context.runId}`;
+            const abiertas = await github.paginate(github.rest.issues.listForRepo, { owner, repo, state: 'open', per_page: 100 });
+            const cerrar = async (i) => {
+              await github.rest.issues.createComment({ owner, repo, issue_number: i.number, body: `Vuelve a funcionar: ${enlace}` });
+              await github.rest.issues.update({ owner, repo, issue_number: i.number, state: 'closed' });
+            };
+            const titulo = `La Action «${context.workflow}» ha fallado 3 veces seguidas`, abierta = abiertas.find(i => i.title === titulo);
+            if (!fallo) { if (abierta) await cerrar(abierta); return; }
+            if (abierta) return;   // ya avisado: un correo por racha
+            const { data: run } = await github.rest.actions.getWorkflowRun({ owner, repo, run_id: context.runId });
+            const { data } = await github.rest.actions.listWorkflowRuns({ owner, repo, workflow_id: run.workflow_id, per_page: 30 });
+            const antes = data.workflow_runs.filter(r => r.id !== run.id && r.status === 'completed' && new Date(r.created_at) < new Date(run.created_at)
+              && ['success', 'failure', 'timed_out'].includes(r.conclusion)).slice(0, 2);   // las canceladas o saltadas no cuentan
+            if (antes.length < 2 || antes.some(r => r.conclusion === 'success')) return;
+            await github.rest.issues.create({ owner, repo, title: titulo, body: [
+              'Ha fallado 3 veces seguidas.', '', `- La última: ${enlace}`, ...antes.map(r => `- ${r.html_url}`), '',
+              'Cuando vuelva a funcionar, esta issue se cerrará sola.'].join('\n') });
