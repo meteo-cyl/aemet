@@ -7,7 +7,8 @@
 # AEMET y de la Junta y el programa que los descarga; el visor, sus otras redes y las claves no están aquí. Las
 # contraseñas van como secretos (Settings → Secrets and variables → Actions), que no se ven aunque el
 # repositorio sea público: VISOR_PASSWORD, FTP_HOST, FTP_USER y FTP_PASSWORD (y, para los rayos del satélite cada
-# 10 minutos, EUMETSAT_CONSUMER_KEY y EUMETSAT_CONSUMER_SECRET; para los avisos por Telegram, TELEGRAM_TOKEN).
+# 10 minutos, EUMETSAT_CONSUMER_KEY y EUMETSAT_CONSUMER_SECRET). Los avisos por Telegram (avisos.yml) y la previsión
+# de Hacinas (hacinas.yml) van aparte desde el 22/12/2026: se lanzan a la vez que esta, aunque esta falle.
 #
 # Sin programación de GitHub (no era puntual): la lanza cada 10 minutos la tarea programada (cron) del
 # hosting, que abre lanzar_aemet.php en la carpeta del visor. También se puede lanzar a mano (Run workflow).
@@ -84,28 +85,6 @@ jobs:
         continue-on-error: true
         timeout-minutes: 2
         run: python3 scripts/descargar_carreteras_jcyl.py
-
-      # Avisos por Telegram (scripts/avisos.mjs): cada persona elige en el visor («🔔 Avisos por Telegram») su sitio y sus
-      # avisos: riesgo de tormenta del sondeo de AROME, rayos previstos por HARMONIE y nieve de mañana (PE-AROME). Lo
-      # que elige cada uno y con quién habla el bot está en el hosting del visor (scripts/avisos_hosting.py), no aquí;
-      # el registro es público y no escribe nada de eso. Solo con el secreto TELEGRAM_TOKEN (el del bot).
-      - name: Avisos por Telegram
-        continue-on-error: true
-        timeout-minutes: 4
-        env:
-          TELEGRAM_TOKEN: ${{ secrets.TELEGRAM_TOKEN }}
-          VISOR_PASSWORD: ${{ secrets.VISOR_PASSWORD }}
-          FTP_HOST: ${{ secrets.FTP_HOST }}
-          FTP_USER: ${{ secrets.FTP_USER }}
-          FTP_PASSWORD: ${{ secrets.FTP_PASSWORD }}
-          FTP_DIR: ${{ vars.FTP_DIR }}
-          PIP_DISABLE_PIP_VERSION_CHECK: "1"
-        run: |
-          if [ -z "$TELEGRAM_TOKEN" ]; then echo "Sin TELEGRAM_TOKEN: no se avisa"; exit 0; fi
-          python3 -c "import cryptography" 2>/dev/null || python3 -m pip install -q --user --break-system-packages --only-binary=:all: "cryptography>=42"
-          python3 scripts/avisos_hosting.py bajar /tmp/avisos
-          node scripts/avisos.mjs
-          python3 scripts/avisos_hosting.py subir /tmp/avisos
 
       - name: Guardar en la rama datos
         run: |
