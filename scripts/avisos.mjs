@@ -111,29 +111,37 @@ async function telegram(metodo, datos = {}) {
   if (!d.ok) throw Object.assign(new Error(`Telegram ${metodo}: ${r.status}${r.status === 401 ? ' (TELEGRAM_TOKEN no vale)' : ''}`), { codigo: r.status });
   return d.result;
 }
-/* Con foto (PNG): la foto con el texto debajo (pie de foto, como mucho 1024 letras; si no cabe, la foto y luego el texto). */
-async function mandarFoto(chat, foto, pie, silencio) {
-  const f = new FormData();
+/* Con fotos (lista de PNG): las fotos con el texto debajo (pie de foto, como mucho 1024 letras; si no cabe, las fotos y luego
+ * el texto). Si son varias, en un álbum: un solo mensaje, con el pie en la primera. */
+async function mandarFotos(chat, fotos, pie, silencio) {
+  const f = new FormData(), album = fotos.length > 1;
   f.append('chat_id', String(chat)); f.append('disable_notification', String(silencio));
-  if (pie) { f.append('caption', pie); f.append('parse_mode', 'HTML'); }
-  f.append('photo', new Blob([foto], { type: 'image/png' }), 'sondeo.png');
-  const r = await fetch(`https://api.telegram.org/bot${TOKEN}/sendPhoto`, { method: 'POST', body: f });
+  const texto = pie ? { caption: pie, parse_mode: 'HTML' } : {};
+  if (album) {
+    f.append('media', JSON.stringify(fotos.map((_, i) => ({ type: 'photo', media: `attach://foto${i}`, ...(i ? {} : texto) }))));
+    fotos.forEach((b, i) => f.append(`foto${i}`, new Blob([b], { type: 'image/png' }), `sondeo${i + 1}.png`));
+  } else {
+    for (const [k, v] of Object.entries(texto)) f.append(k, v);
+    f.append('photo', new Blob([fotos[0]], { type: 'image/png' }), 'sondeo.png');
+  }
+  const metodo = album ? 'sendMediaGroup' : 'sendPhoto';
+  const r = await fetch(`https://api.telegram.org/bot${TOKEN}/${metodo}`, { method: 'POST', body: f });
   const d = await r.json().catch(() => ({}));
-  if (!d.ok) throw Object.assign(new Error(`Telegram sendPhoto: ${r.status}`), { codigo: r.status });
+  if (!d.ok) throw Object.assign(new Error(`Telegram ${metodo}: ${r.status}`), { codigo: r.status });
 }
 const cabeDePie = t => t.replace(/<[^>]+>/g, '').replace(/&(amp|lt|gt|quot);/g, '_').length <= 1024;
 let pruebas = 0;
-async function mandar(chat, texto, silencio = false, foto = null) {
+async function mandar(chat, texto, silencio = false, fotos = null) {
   if (PRUEBA) {
     let f = '';
-    if (foto) { f = `${DIR}/prueba_sondeo_${++pruebas}.png`; fs.writeFileSync(f, foto); f = ` [imagen: ${f}]`; }
+    for (const b of fotos || []) { const n = `${DIR}/prueba_sondeo_${++pruebas}.png`; fs.writeFileSync(n, b); f += ` [imagen: ${n}]`; }
     console.log(`\n--- a ${chat}${silencio ? ' (sin sonido)' : ''}${f} ---\n${texto}`);
     return;
   }
-  if (foto) {
+  if (fotos?.length) {
     try {
-      if (cabeDePie(texto)) return await mandarFoto(chat, foto, texto, silencio);
-      await mandarFoto(chat, foto, '', silencio);
+      if (cabeDePie(texto)) return await mandarFotos(chat, fotos, texto, silencio);
+      await mandarFotos(chat, fotos, '', silencio);
     } catch (e) { if (e.codigo === 403) throw e; console.log(`Avisos: sin imagen (${e.message})`); }   // si falla la foto, el texto solo
   }
   return telegram('sendMessage', { chat_id: chat, text: texto, parse_mode: 'HTML', disable_web_page_preview: true, disable_notification: silencio });
@@ -337,8 +345,8 @@ function bloqueTormenta(d, etiqueta, x, modelo = '') {
 /* Enlace directo al sondeo del visor en ese sitio, con ese modelo y a esa hora (ver abrirDesdeEnlace en js/prevision.js). */
 const enlaceSondeo = (lugar, modelo, t) => `${VISOR}#sondeo=${lugar.lat},${lugar.lon}&modelo=${modelo}${t ? `&hora=${t}` : ''}&sitio=${encodeURIComponent(lugar.nombre)}`;
 
-/* La imagen del sondeo (PNG): el Skew-T y la hodógrafa del visor (Sondeo.dibujar y Sondeo.hodografa, parcela más
- * inestable), con un título y unos pocos índices. Se dibuja con @napi-rs/canvas, que se instala en NPM la primera vez
+/* Las dos imágenes del sondeo (PNG), en vertical para que en el móvil se lean (22/12/2026; antes, una apaisada con todo
+ * junto): el Skew-T, y la hodógrafa con el riesgo y los índices (Sondeo.dibujar, hodografa y tablas, parcela más inestable). Se dibuja con @napi-rs/canvas, que se instala en NPM la primera vez
  * que hace falta; si no se puede, el aviso va sin imagen. */
 let Lienzo = null;
 function cargarLienzo() {
@@ -387,7 +395,7 @@ const PUNTO = { v0: '#5d6d7e', v1: '#2ecc71', v2: '#f1c40f', v3: '#e67e22', v4: 
 const NUMERO = { v1: '#2ecc71', v2: '#f1c40f', v3: '#e67e22', v4: '#ff4d4d', t1: '#8fc3f0', t2: '#6fb0ec', t3: '#a993f0' };
 const NEGRITA = new Set(['v3', 'v4', 't2', 't3']);
 
-function imagenSondeo(pico, titulo, subtitulo) {
+function imagenesSondeo(pico, titulo, subtitulo) {
   const L = cargarLienzo();
   if (!L) return null;
   const S = cargarSondeo(), dpr = 2, { perf, ind, ctx } = pico, p = ind.peligro;
@@ -395,19 +403,28 @@ function imagenSondeo(pico, titulo, subtitulo) {
   const lienzo = (W, H) => { const cv = L.createCanvas(W * dpr, H * dpr);
     return { cv, clientWidth: W, clientHeight: H, _sdActivo: true, getContext: t => cv.getContext(t),
       get width() { return cv.width; }, set width(v) { cv.width = v; }, get height() { return cv.height; }, set height(v) { cv.height = v; } }; };
-  const SK = [660, 960], HO = 300;
-  const sk = lienzo(...SK), ho = lienzo(HO, HO);
+  // Las dos hojas, del mismo tamaño y con el mismo título (sueltas también se entienden).
+  const W = 600, H = 1010, X = 16, AN = W - 32, Y0 = 82;   // X, AN: lo que ocupa el contenido a lo ancho
+  const hoja = () => {
+    const cv = L.createCanvas(W * dpr, H * dpr), c = cv.getContext('2d');
+    c.scale(dpr, dpr);
+    c.fillStyle = '#111'; c.fillRect(0, 0, W, H);
+    c.textBaseline = 'top'; c.textAlign = 'left';
+    let fs = 23;   // el título, en una línea aunque el nombre del sitio sea largo
+    c.fillStyle = '#fff'; do c.font = `bold ${fs}px sans-serif`; while (c.measureText(titulo).width > AN && --fs > 12);
+    c.fillText(titulo, X, 13);
+    c.fillStyle = p.n ? p.color : '#bbb'; c.font = '17px sans-serif'; c.fillText(subtitulo, X, 46);
+    c.fillStyle = '#888'; c.font = '12px sans-serif';
+    c.fillText('Meteo CyL · rainwatchers.es/visorcyl · orientativo, no es un aviso oficial', X, H - 24);
+    return [cv, c];
+  };
+  const [cvS, cS] = hoja();
+  const SK = [AN, H - Y0 - 34], sk = lienzo(...SK);
   S.dibujar(sk, perf, ind, { sombra: true, parcela: 'mu' });
+  cS.drawImage(sk.cv, X, Y0, ...SK);
+
+  const HO = 270, ho = lienzo(HO, HO), [cv, c] = hoja();
   S.hodografa(ho, perf, ind);
-  const W = 1320, H = 1090, X = 16 + SK[0] + 16, AN = W - X - 16;   // X, AN: la columna de la derecha
-  const cv = L.createCanvas(W * dpr, H * dpr), c = cv.getContext('2d');
-  c.scale(dpr, dpr);
-  c.fillStyle = '#111'; c.fillRect(0, 0, W, H);
-  c.textBaseline = 'top'; c.textAlign = 'left';
-  c.fillStyle = '#fff'; c.font = 'bold 24px sans-serif'; c.fillText(titulo, 16, 14);
-  c.fillStyle = p.n ? p.color : '#bbb'; c.font = '18px sans-serif'; c.fillText(subtitulo, 16, 48);
-  const Y0 = 86;
-  c.drawImage(sk.cv, 16, Y0, ...SK);
   c.drawImage(ho.cv, X, Y0, HO, HO);
 
   // La caja del riesgo, como en el visor (.sd-peligro)
@@ -421,11 +438,13 @@ function imagenSondeo(pico, titulo, subtitulo) {
   if (p.n) {
     c.fillText(`${p.num ? `Nivel ${p.num} de 5 · ` : ''}${p.codigo}`, bx + bw / 2, by + 50);
     c.fillText(p.nombre, bx + bw / 2, by + 74);
-    c.fillStyle = '#333'; c.font = '13px sans-serif'; c.fillText(`${p.es}: ${p.desc}`, bx + bw / 2, by + 100);
+    let fs = 14;   // en una línea, dentro de la caja
+    c.fillStyle = '#333'; do c.font = `${fs}px sans-serif`; while (c.measureText(`${p.es}: ${p.desc}`).width > bw - 14 && --fs > 9);
+    c.fillText(`${p.es}: ${p.desc}`, bx + bw / 2, by + 100);
   } else c.fillText('Nivel 0 de 5 · sin tormentas', bx + bw / 2, by + 60);
 
   // Las tablas de índices
-  const FS = 14, FIL = 23;
+  const FS = 14.5, FIL = 24;
   let y = Y0 + HO + 16;
   const valor = (txt, cls, x, yy) => {   // el número con su color y, delante, el punto
     c.font = `${NEGRITA.has(cls) ? 'bold ' : ''}${FS}px sans-serif`; c.fillStyle = NUMERO[cls] || '#e8e8e8'; c.textAlign = 'right';
@@ -469,12 +488,11 @@ function imagenSondeo(pico, titulo, subtitulo) {
   let lx = X;
   c.font = '13px sans-serif'; c.textAlign = 'left';
   for (const [cls, txt] of [['v0', 'bajo'], ['v1', 'algo'], ['v2', 'moderado'], ['v3', 'alto'], ['v4', 'muy alto'], ['', 'CIN:'], ['t0', 'sin tapa'], ['t1', 'débil'], ['t2', 'fuerte'], ['t3', 'muy fuerte']]) {
+    if (!cls) { lx = X - 8; y += 21; }   // la de la CIN, en su propia línea
     if (cls) { c.beginPath(); c.arc(lx + 5, y + 4, 4.5, 0, 2 * Math.PI); c.fillStyle = PUNTO[cls]; c.fill(); lx += 14; } else lx += 8;
     c.fillStyle = '#9ab'; c.fillText(txt, lx, y + 4); lx += c.measureText(txt).width + 12;
   }
-  c.textBaseline = 'top'; c.fillStyle = '#888'; c.font = '14px sans-serif';
-  c.fillText('Meteo CyL · rainwatchers.es/visorcyl · parcela más inestable (MU) · reglas automáticas: orientativo, no es un aviso oficial', 16, H - 30);
-  return cv.toBuffer('image/png');
+  return [cvS.toBuffer('image/png'), cv.toBuffer('image/png')];
 }
 function lineaRayos(d, etiqueta, x, ind) {
   const partes = [['en 1 h', x.h1], ['en 3 h', x.h3]].filter(([, y]) => y.k)
@@ -631,7 +649,7 @@ async function main() {
   if (quienes.some(x => x.c.rayos.on || pidePrueba(x))) { try { hr = await cargarHrayos(); } catch (e) { fallos.push(`los rayos previstos (${e.message})`); } }
   if (quienes.some(x => x.c.nieve.on || pidePrueba(x))) { try { pe = await cargarPearome(); } catch (e) { console.log(`PE-AROME no disponible (${e.message}): va el ECMWF ENS`); } }
   const calc = {};
-  const fotos = new Map();   // la imagen del sondeo, una por sitio, modelo y hora (la misma para todos)
+  const fotos = new Map();   // las dos imágenes del sondeo, por sitio, modelo y hora (las mismas para todos)
   for (const s of sitios) {
     const delSitio = quienes.filter(x => clave(x.c.lugar) === s), lugar = delSitio[0].c.lugar;
     const cache = (estado.sitios[s] ||= {});
@@ -705,7 +723,7 @@ async function main() {
         if (!fotos.has(kP(tP))) {
           const pico = PICOS.get(kP(tP)), [cod, en, es] = CATEGORIAS[pico.ind.peligro.n];
           let png = null;
-          try { png = imagenSondeo(pico, `${c.lugar.nombre} · ${mP.toUpperCase()} · ${nombreDia(dP)}, ${horaDe(tP * 1000)} h`, `${cod} (${en}) · ${es}`); }
+          try { png = imagenesSondeo(pico, `${c.lugar.nombre} · ${mP.toUpperCase()} · ${nombreDia(dP)}, ${horaDe(tP * 1000)} h`, `${cod} (${en}) · ${es}`); }
           catch (e) { console.log(`Avisos: no se ha podido dibujar el sondeo (${e.message})`); }
           fotos.set(kP(tP), png);
         }
