@@ -1,16 +1,15 @@
-"""Cifra los ficheros de AEMET (y de las carreteras de la Junta) y los sube por FTP a la carpeta del visor, sin tocar nada más.
+"""Cifra los ficheros de AEMET (y de las carreteras de la Junta, y los rayos) y los sube por FTP a la carpeta del visor, sin tocar nada más.
 
   datos/redes/aemet.json   -> datos/redes/aemet.json.enc
   datos/series/aemet.json  -> datos/series/aemet.json.gz.enc  (comprimido: con lo de cada 10 minutos pesa
                                                          unos 6 MB; así, como un quinto)
-  datos/rayos.json         -> datos/rayos.json.enc          (si está: los rayos pueden fallar)
-  datos/rayos_eumetsat.json -> datos/rayos_eumetsat.json.enc (si está: rayos del satélite, con claves de EUMETSAT)
   datos/redes/carreteras.json, datos/series/carreteras.json  -> lo mismo con .enc (si están: las carreteras
                                                              de la Junta pueden fallar sin parar a AEMET)
 
 Con una carpeta como argumento sube en cambio todos los ficheros de esa carpeta (el ensemble de AROME:
 python3 scripts/subir_aemet.py datos/pearome; los rayos previstos del HARMONIE-AROME: datos/hrayos), con su
-indice.json el último.
+indice.json el último. Y con uno o varios .json sube solo esos (los rayos, que van en su propia Action:
+python3 scripts/subir_aemet.py datos/rayos.json datos/rayos_eumetsat.json).
 
 Se cifran igual que en el visor (AES-256-GCM, clave de la contraseña con PBKDF2-SHA256 y la sal de
 config/cifrado_sal.txt, vector inicial derivado del contenido), así que el visor los lee como siempre.
@@ -21,7 +20,7 @@ visor: si no lo es, no sube (para no dejar en el visor ficheros que no se pueden
 Variables de entorno (en GitHub, secretos): VISOR_PASSWORD, FTP_HOST, FTP_USER, FTP_PASSWORD; FTP_DIR
 si la cuenta FTP no entra directamente en la carpeta del visor.
 
-Uso:  python3 scripts/subir_aemet.py [carpeta]
+Uso:  python3 scripts/subir_aemet.py [carpeta | fichero.json …]
 """
 import base64
 import gzip
@@ -43,7 +42,7 @@ import subir_ftp
 RAIZ = Path(__file__).resolve().parent.parent
 ITERACIONES = 310_000
 FICHEROS = ["datos/redes/aemet.json", "datos/series/aemet.json"]
-OPCIONALES = ["datos/rayos.json", "datos/rayos_eumetsat.json", "datos/redes/carreteras.json", "datos/series/carreteras.json"]
+OPCIONALES = ["datos/redes/carreteras.json", "datos/series/carreteras.json"]
 COMPRIMIDOS = {"datos/series/aemet.json"}   # se suben con gzip, como <fichero>.gz.enc (el visor los lee con gz)
 
 
@@ -92,7 +91,12 @@ def clave_buena(ftp, claves):
 
 
 def main():
-    if len(sys.argv) > 1:
+    if len(sys.argv) > 1 and all(f.endswith(".json") for f in sys.argv[1:]):
+        subir = sys.argv[1:]
+        faltan = [f for f in subir if not (RAIZ / f).is_file()]
+        if faltan:
+            fallar(f"Faltan {faltan}: ¿ha fallado la descarga?")
+    elif len(sys.argv) > 1:
         carpeta = RAIZ / sys.argv[1]
         subir = sorted(str(f.relative_to(RAIZ)) for f in carpeta.iterdir() if f.is_file() and f.name != "indice.json")
         if not subir or not (carpeta / "indice.json").exists():

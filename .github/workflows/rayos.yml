@@ -1,0 +1,143 @@
+# Rayos caídos, cada 10 minutos, para las dos capas del visor: los de AEMET (una imagen por hora; aquí salen en cuanto la
+# publica) y los del satélite Meteosat (EUMETSAT, Lightning Imager: un fichero cada 10 min, ~5 min después; derechos «sin
+# condiciones»). Los guarda en la rama «rayos» y los sube cifrados al visor.
+#
+# Aparte de «AEMET» desde el 22/12/2026 (lo pidió él): iban detrás de la descarga de las estaciones y, si esa fallaba, no
+# se bajaban. Entre ellos tampoco se paran: si fallan los de una fuente, los de la otra se suben igual y al final la
+# ejecución sale en rojo (con 3 seguidas, aviso). Se lanza a la vez que «AEMET» (workflow_run «requested»: al pedirse, sin
+# esperar a que acabe ni mirar cómo le va); la programación de GitHub es de reserva.
+#
+# Secretos: EUMETSAT_CONSUMER_KEY y EUMETSAT_CONSUMER_SECRET (gratuitas, https://api.eumetsat.int/api-key/) y los de la
+# subida al visor. Los rayos PREVISTOS (HARMONIE-AROME) van en harmonie_rayos.yml.
+
+name: Rayos
+
+on:
+  workflow_run:
+    workflows: [AEMET]
+    types: [requested]
+  schedule:
+    - cron: "15,45 * * * *"
+  workflow_dispatch:
+  # Y al cambiar los programas o este fichero, para ver enseguida que funciona
+  push:
+    branches: [main]
+    paths:
+      - .github/workflows/rayos.yml
+      - scripts/descargar_rayos.py
+      - scripts/descargar_rayos_eumetsat.py
+
+concurrency:
+  group: rayos
+  cancel-in-progress: false
+
+permissions:
+  contents: write
+  actions: read
+  issues: write
+
+jobs:
+  rayos:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      PYTHONUNBUFFERED: "1"
+      PIP_DISABLE_PIP_VERSION_CHECK: "1"
+    steps:
+      - uses: actions/checkout@v7
+
+      # La primera vez, de la rama «datos», donde iban antes
+      - name: Recuperar los de las últimas 24 h (rama rayos)
+        run: |
+          for rama in rayos datos; do
+            if git ls-remote --exit-code --heads origin "$rama" >/dev/null; then
+              git fetch --depth 1 origin "$rama"
+              for f in datos/rayos.json datos/rayos_eumetsat.json datos/historial/rayos_eumetsat.json; do
+                git --work-tree=. checkout FETCH_HEAD -- "$f" || true
+              done
+              break
+            fi
+          done
+
+      - name: Rayos de AEMET
+        id: aemet
+        continue-on-error: true
+        timeout-minutes: 3
+        run: |
+          python3 -c "import PIL" 2>/dev/null || python3 -m pip install -q --user --break-system-packages --only-binary=:all: "Pillow>=10"
+          python3 scripts/descargar_rayos.py
+
+      - name: Rayos del satélite (EUMETSAT)
+        id: eumetsat
+        continue-on-error: true
+        timeout-minutes: 4
+        env:
+          EUMETSAT_CONSUMER_KEY: ${{ secrets.EUMETSAT_CONSUMER_KEY }}
+          EUMETSAT_CONSUMER_SECRET: ${{ secrets.EUMETSAT_CONSUMER_SECRET }}
+        run: |
+          python3 -c "import netCDF4" 2>/dev/null || python3 -m pip install -q --user --break-system-packages --only-binary=:all: "netCDF4>=1.6"
+          python3 scripts/descargar_rayos_eumetsat.py
+
+      - name: Guardar en la rama rayos
+        if: steps.aemet.outcome == 'success' || steps.eumetsat.outcome == 'success'
+        run: |
+          mkdir -p /tmp/rama/datos/historial
+          for f in datos/rayos.json datos/rayos_eumetsat.json datos/historial/rayos_eumetsat.json; do
+            if [ -f "$f" ]; then cp "$f" "/tmp/rama/$f"; fi
+          done
+          cp README.md /tmp/rama/
+          cd /tmp/rama
+          git init -q -b rayos
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add -A
+          git commit -q -m "Rayos $(date -u +%Y-%m-%dT%H:%MZ)"
+          git push -q --force "https://x-access-token:${{ github.token }}@github.com/${{ github.repository }}.git" rayos
+
+      - name: Subir al visor (cifrado)
+        if: steps.aemet.outcome == 'success' || steps.eumetsat.outcome == 'success'
+        env:
+          VISOR_PASSWORD: ${{ secrets.VISOR_PASSWORD }}
+          FTP_HOST: ${{ secrets.FTP_HOST }}
+          FTP_USER: ${{ secrets.FTP_USER }}
+          FTP_PASSWORD: ${{ secrets.FTP_PASSWORD }}
+          FTP_DIR: ${{ vars.FTP_DIR }}
+          AEMET: ${{ steps.aemet.outcome == 'success' && 'datos/rayos.json' || '' }}
+          EUMETSAT: ${{ steps.eumetsat.outcome == 'success' && 'datos/rayos_eumetsat.json' || '' }}
+        run: |
+          python3 -c "import cryptography" 2>/dev/null || python3 -m pip install -q --user --break-system-packages --only-binary=:all: "cryptography>=42"
+          python3 scripts/subir_aemet.py $AEMET $EUMETSAT
+
+      - name: ¿Ha fallado alguna de las dos?
+        if: ${{ !cancelled() && (steps.aemet.outcome == 'failure' || steps.eumetsat.outcome == 'failure') }}
+        run: |
+          echo "::error::Rayos de AEMET: ${{ steps.aemet.outcome }}; del satélite: ${{ steps.eumetsat.outcome }}"
+          exit 1
+
+      - name: Avisar si falla 3 veces seguidas
+        if: ${{ !cancelled() }}
+        uses: actions/github-script@v7
+        env:
+          FALLO: ${{ job.status == 'failure' && '1' || '' }}
+        with:
+          script: |
+            // Un correo solo si falla 3 veces seguidas: abre una issue (GitHub avisa de ella por correo) y la cierra
+            // cuando vuelve a ir bien. Los correos de GitHub de cada fallo suelto se quitan (lo pidió él, 16/12/2026)
+            const { owner, repo } = context.repo;
+            const fallo = !!process.env.FALLO, enlace = `${context.serverUrl}/${owner}/${repo}/actions/runs/${context.runId}`;
+            const abiertas = await github.paginate(github.rest.issues.listForRepo, { owner, repo, state: 'open', per_page: 100 });
+            const cerrar = async (i) => {
+              await github.rest.issues.createComment({ owner, repo, issue_number: i.number, body: `Vuelve a funcionar: ${enlace}` });
+              await github.rest.issues.update({ owner, repo, issue_number: i.number, state: 'closed' });
+            };
+            const titulo = `La Action «${context.workflow}» ha fallado 3 veces seguidas`, abierta = abiertas.find(i => i.title === titulo);
+            if (!fallo) { if (abierta) await cerrar(abierta); return; }
+            if (abierta) return;   // ya avisado: un correo por racha
+            const { data: run } = await github.rest.actions.getWorkflowRun({ owner, repo, run_id: context.runId });
+            const { data } = await github.rest.actions.listWorkflowRuns({ owner, repo, workflow_id: run.workflow_id, per_page: 30 });
+            const antes = data.workflow_runs.filter(r => r.id !== run.id && r.status === 'completed' && new Date(r.created_at) < new Date(run.created_at)
+              && ['success', 'failure', 'timed_out'].includes(r.conclusion)).slice(0, 2);   // las canceladas o saltadas no cuentan
+            if (antes.length < 2 || antes.some(r => r.conclusion === 'success')) return;
+            await github.rest.issues.create({ owner, repo, title: titulo, body: [
+              'Ha fallado 3 veces seguidas.', '', `- La última: ${enlace}`, ...antes.map(r => `- ${r.html_url}`), '',
+              'Cuando vuelva a funcionar, esta issue se cerrará sola.'].join('\n') });
