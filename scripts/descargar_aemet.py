@@ -143,7 +143,7 @@ def diezminutal():
 
 
 def main():
-    pagina = comun.texto(comun.descargar(PAGINA))
+    pagina = comun.texto(comun.descargar_fresca(PAGINA))
     enlace = re.search(r'/es/geojson/download/udat/udat_descarga_\d+\.tar\.gz', pagina)
     if not enlace:
         raise SystemExit("No se encontró el enlace de descarga en la página de AEMET.")
@@ -334,4 +334,8 @@ def serie_con_diez(horas, diez):
 
 
 if __name__ == "__main__":
-    main()
+    try:
+        main()
+    except (Exception, SystemExit) as e:   # el motivo, a la vista en el resumen de la ejecución
+        print(f"::error::AEMET: {type(e).__name__}: {e}")
+        raise

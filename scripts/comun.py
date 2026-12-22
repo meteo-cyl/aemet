@@ -15,9 +15,11 @@ Cada descarga deja datos/redes/<red>.json:
 Las horas van siempre en UTC (ISO 8601 con Z). Temperaturas en °C, lluvia en mm,
 viento en km/h, dirección en grados (de donde viene el viento).
 """
+import http.client
 import json
 import math
 import os
+import time
 import urllib.error
 import urllib.request
 from datetime import datetime, timedelta, timezone
@@ -44,16 +46,27 @@ USER_AGENT = "visor-meteo-cyl (proyecto personal sin animo de lucro)"
 # ---------------------------------------------------------------- descargas
 
 def descargar(url, cabeceras=None, intentos=3, tiempo=60):
-    """Devuelve los bytes de una URL, con reintentos sencillos."""
+    """Devuelve los bytes de una URL; si falla, espera un poco (3 s, 6 s…) y lo vuelve a intentar."""
     ultimo = None
-    for _ in range(intentos):
+    for i in range(intentos):
+        if i:
+            time.sleep(3 * i)
         try:
             req = urllib.request.Request(url, headers={"User-Agent": USER_AGENT, **(cabeceras or {})})
             with urllib.request.urlopen(req, timeout=tiempo) as r:
                 return r.read()
-        except (urllib.error.URLError, TimeoutError) as e:
+        except (OSError, http.client.HTTPException) as e:   # también los cortes a medias
             ultimo = e
     raise RuntimeError(f"No se pudo descargar {url.split('?')[0]}: {ultimo}")
+
+
+def descargar_fresca(url):
+    """Una página de AEMET recién hecha, sin las copias que guarda su red de servidores (CloudFront).
+
+    El 22/12/2026 esas copias llevaban horas sin renovarse: la de los rayos era de ocho horas antes y la de las
+    estaciones daba un enlace que ya no servía. Con «?v=» y la hora, la página sale siempre del origen.
+    """
+    return descargar(f"{url}?v={int(time.time())}")
 
 
 def texto(datos):

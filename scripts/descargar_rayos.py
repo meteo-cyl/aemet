@@ -93,7 +93,7 @@ def puntos_de(img):
 
 
 def main():
-    pagina = comun.texto(comun.descargar(PAGINA))
+    pagina = comun.texto(comun.descargar_fresca(PAGINA))
     enlace = re.search(r'/es/geojson/download/rayos/descargar_rayos_\d+\.tar\.gz', pagina)
     if not enlace:
         raise SystemExit("No se encontró el enlace de descarga de rayos en la página de AEMET.")
