@@ -61,7 +61,7 @@ let ensCrudo = null;   // {pasada, d}: el ensemble con el que se ha hecho, para 
 // El ensemble llega unas horas después que la determinista de la misma pasada: también rehace la predicción (16/12/2026)
 const META_ENS = process.env.PREV_META_ENS || 'https://ensemble-api.open-meteo.com/data/ecmwf_ifs025_ensemble/static/meta.json';
 const AGUANTA = 9 * 3600e3;   // si falta la temperatura de un modelo, se deja la publicada mientras no pase de 9 h
-const VERSION = 49;
+const VERSION = 50;
 const LLUVIA_ABUNDANTE = 15;   // l/m², mediana del ensemble (ver cieloDelDia)        // subirla cuando cambie el cálculo: así se rehace en el siguiente pase, sin esperar a un europeo nuevo
 const VERSION_TEMP = 49;   // la primera VERSION con el cálculo de temperatura de ahora: ponerla igual a VERSION solo si cambia ese cálculo
 const TZ = 'Europe/Madrid', H = 3600e3, DIAS = 4;
@@ -305,7 +305,9 @@ async function temperaturas() {
     console.log(`Máxima de verano del ${d}: T850 ${r1(t850)}; de ${m} (europeo) a ${Math.max(...ts.map(t => out[t].t))}`);
   }
   console.log(`Temperatura: ${Object.keys(out).length} h del europeo, corregidas`);
-  return { h: out, clase, viento, presion };
+  const lluvia = {};   // precipitación del europeo (mm), {t: mm}
+  for (const [t, x] of ec) lluvia[t] = x.pr;
+  return { h: out, clase, viento, presion, lluvia };
 }
 
 /* Termómetro húmedo (°C) con la temperatura t (la del escenario, o con la DUDA); el rocío se mueve lo mismo que ella (misma humedad). Null si no cae nada. */
@@ -751,8 +753,12 @@ function maximaConNiebla(nie, h) {
   }
 }
 // Desde qué % de escenarios se quita la niebla del día: donde la tabla ya dice «posible lluvia» o «posible nieve»
-const MOJADO = { lluvia: 30, nieve: 20 }, mojados = new Set();   // mojados: las fechas a las que se les ha quitado
-const estaMojado = t => mojados.has(dia(t * 1000));
+// Y también con poca, desde «mm» en total según el europeo, pero solo en su franja: mañana, tarde o noche, las de la tabla
+// (lo pidió él, 23/12/2026). Contra la cámara, sumando de día, de octubre a
+// marzo, con 1015 hPa o más y nubes bajas: con 0,4 mm o más, niebla 4 de 20 días; con menos, 9 de 17
+const MOJADO = { lluvia: 30, nieve: 20, mm: 0.5 }, FRANJAS = { p: [8, 14], tarde: [14, 20], noche: [20, 24] };
+const mojados = new Set();   // «fecha franja» a las que se les ha quitado
+const estaMojado = t => { const hr = horaDe(t * 1000); return mojados.has(`${dia(t * 1000)} ${hr < 14 ? 'p' : hr < 20 ? 'tarde' : 'noche'}`); };
 async function niebla(ahora) {
   const S = await salidasNiebla(ahora), K = CNIEBLA, med = a => a.reduce((s, x) => s + x, 0) / a.length;
   for (const m of Object.keys(tempAlta)) {
@@ -850,7 +856,7 @@ function cieloDelDia(D, nub, ens, tormenta, viento, nocheF) {   // tormenta: 0 n
   }
   const nb = nieblaMan >= 3 ? (posible && !ts.some(t => nub[t]?.niebla === 2) ? ', posibles nieblas por la mañana' : ', nieblas por la mañana') : '';
   // Modelos divididos entre tapado y sol (duda), media parte del rato o más: lo mismo sale una cosa que la otra
-  const cerrado = ts.length > 0 && !estaMojado(ts[0]) && CNIEBLA.cerrado.includes(new Date(ts[0] * 1000).getUTCMonth() + 1);
+  const cerrado = ts.length > 0 && !ts.some(estaMojado) && CNIEBLA.cerrado.includes(new Date(ts[0] * 1000).getUTCMonth() + 1);
   const dudosas = hs.filter(x => x.duda).length >= hs.length / 2;
   if (dudosas && media >= 40 && media < 80) return c(noche ? 'luna_nube' : 'sol_nube', (cerrado ? 'Nieblas y claros' : 'Nubes y claros') + nb);
   // Sin nubes bajas (fuera de las horas de niebla, que ya van en «nieblas por la mañana») el sol se ve, más o menos
@@ -964,15 +970,22 @@ async function main() {
   // otra vez en el pase siguiente (10 min). El 18/12/2026 a las 11:10 UTC no llegó y salió una sin escenarios ni gráficas
   if (!ens) throw new Error('no ha llegado el ensemble del europeo: se deja la publicada');
   // Los días con precipitación no hay niebla que valga (lo pidió él, 14/12/2026): la niebla, solo con tiempo estable (la
-  // presión ya cuenta en su porcentaje). Fuera el porcentaje de todo el día, y con él los iconos y los textos
+  // presión ya cuenta en su porcentaje). Fuera el porcentaje de todo el día, y con él los iconos y los textos.
+  // Con poca (MOJADO.mm), solo el de la franja en la que cae
   if (ens) for (const x of nie || []) {
     const t0 = Date.parse(`${x.fecha}T00:00Z`) / 1000, ts = [];
     for (let t = t0 - 3 * 3600; t < t0 + 25 * 3600; t += 3600) if (dia(t * 1000) === x.fecha && t >= Math.floor(ahora / H) * 3600) ts.push(t);
     const e = ts.length ? ens(ts) : null;
-    if (!e || (e.p_lluvia < MOJADO.lluvia && e.p_nieva < MOJADO.nieve)) continue;
-    console.log(`Sin niebla el ${x.fecha}: precipitación ${e.p_lluvia} %, nieve ${e.p_nieva} %`);
-    mojados.add(x.fecha);
-    Object.assign(x, { p: null, tarde: null, noche: null });
+    const todo = e && (e.p_lluvia >= MOJADO.lluvia || e.p_nieva >= MOJADO.nieve);
+    if (todo) console.log(`Sin niebla el ${x.fecha}: precipitación ${e.p_lluvia} %, nieve ${e.p_nieva} %`);
+    for (const [franja, [de, a]] of Object.entries(FRANJAS)) {
+      // Cada dato es lo caído en la hora anterior: el de las 9 h es de 8 a 9
+      const mm = r1(Object.entries(tc.lluvia).reduce((s, [t, v]) => { const ms = (t - 3600) * 1000, hr = horaDe(ms); return dia(ms) === x.fecha && hr >= de && hr < a ? s + Math.max(0, v) : s; }, 0));
+      if (!todo && mm < MOJADO.mm) continue;
+      if (!todo) console.log(`Sin niebla el ${x.fecha} de ${de} a ${a} h: ${mm} mm`);
+      mojados.add(`${x.fecha} ${franja}`);
+      x[franja] = null;
+    }
   }
   const nub = await nubes(nie);
   // Sin ningún europeo la temperatura saldría sin corregir (sus nubes y su viento deciden la corrección): mejor dejar la
