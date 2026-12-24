@@ -61,7 +61,7 @@ let ensCrudo = null;   // {pasada, d}: el ensemble con el que se ha hecho, para 
 // El ensemble llega unas horas después que la determinista de la misma pasada: también rehace la predicción (16/12/2026)
 const META_ENS = process.env.PREV_META_ENS || 'https://ensemble-api.open-meteo.com/data/ecmwf_ifs025_ensemble/static/meta.json';
 const AGUANTA = 9 * 3600e3;   // si falta la temperatura de un modelo, se deja la publicada mientras no pase de 9 h
-const VERSION = 51;
+const VERSION = 52;
 const LLUVIA_ABUNDANTE = 15;   // l/m², mediana del ensemble (ver cieloDelDia)        // subirla cuando cambie el cálculo: así se rehace en el siguiente pase, sin esperar a un europeo nuevo
 const VERSION_TEMP = 49;   // la primera VERSION con el cálculo de temperatura de ahora: ponerla igual a VERSION solo si cambia ese cálculo
 const TZ = 'Europe/Madrid', H = 3600e3, DIAS = 4;
@@ -322,7 +322,10 @@ async function nieveDeAntes(S, t0) {
   // Del europeo, como los escenarios (21/12/2026)
   const q = m => `https://api.open-meteo.com/v1/forecast?${new URLSearchParams({ latitude: LAT, longitude: LON, models: m,
     hourly: 'temperature_2m,dew_point_2m,surface_pressure,precipitation', past_days: 10, forecast_days: 1, timeformat: 'unixtime' })}`;
-  const d = await pedir('ECMWF, nieve de antes', q('ecmwf_ifs025'), 'PREV_NIEVE') || await pedir('ECMWF 9 km, nieve de antes', q('ecmwf_ifs'), 'PREV_NIEVE');
+  // Primero, la misma malla que los escenarios (24/12/2026); si falla, la otra
+  const orden = [['ECMWF, nieve de antes', 'ecmwf_ifs025'], ['ECMWF 9 km, nieve de antes', 'ecmwf_ifs']];
+  if (ensKm === 9) orden.reverse();
+  const d = await pedir(orden[0][0], q(orden[0][1]), 'PREV_NIEVE') || await pedir(orden[1][0], q(orden[1][1]), 'PREV_NIEVE');
   if (!d) return null;
   const h = d.hourly, ix = h.time.map((_, i) => i).filter(i => h.time[i] < t0), de = k => ix.map(i => (h[k] ? h[k][i] : null));
   const t0s = de('temperature_2m'), td = de('dew_point_2m'), ps = de('surface_pressure'), pr = de('precipitation'), t = t0s;
@@ -333,8 +336,8 @@ async function nieveDeAntes(S, t0) {
 }
 
 /* La lluvia de la línea determinista, con los cuadros de 9 km (lo pidió él, 22/12/2026: a 25 km, Hacinas, Salas, Palacios y Huerta
- * caen en el mismo cuadro). Solo la lluvia: la nieve y la temperatura siguen a 25 km (como los escenarios) y los
- * escenarios solo existen a 25. En 425 días de 2025-2026, el error de la víspera es de 1,16 l/m² (1,21 a 25 km). De la misma
+ * caen en el mismo cuadro). Solo hace falta si los escenarios se han quedado a 25 km (ver a9km): entonces la nieve y la
+ * temperatura de la línea siguen a 25, como ellos. En 425 días de 2025-2026, el error de la víspera es de 1,16 l/m² (1,21 a 25 km). De la misma
  * pasada que los escenarios; de 0 h a la hora de la pasada, la anterior, como en determinista(). horas: las que tienen dato a
  * 25 km. Map t (s) → l/m², o null si falta alguna: entonces la línea se queda entera con la de 25. */
 let detKm = 25;   // con qué cuadros va la lluvia de la línea (va al JSON publicado)
@@ -360,7 +363,7 @@ async function lluvia9km(pasada, horas) {
 let detFallo = null;   // por qué no hay línea determinista (va al JSON publicado: el registro de GitHub no se ve sin sesión)
 async function determinista(S, previa, pasada, ultima) {
   if (!pasada) { detFallo = 'no se sabe la pasada del ensemble'; return null; }
-  const q = { latitude: LAT, longitude: LON, models: 'ecmwf_ifs025', hourly: 'temperature_2m,dew_point_2m,surface_pressure,precipitation', forecast_days: 5, timeformat: 'unixtime', timezone: TZ };
+  const q = { latitude: LAT, longitude: LON, models: ensKm === 9 ? 'ecmwf_ifs' : 'ecmwf_ifs025', hourly: 'temperature_2m,dew_point_2m,surface_pressure,precipitation', forecast_days: 5, timeformat: 'unixtime', timezone: TZ };
   let d = null;
   try { d = process.env.PREV_DET ? JSON.parse(fs.readFileSync(process.env.PREV_DET, 'utf8')) : await bajar(`https://single-runs-api.open-meteo.com/v1/forecast?${new URLSearchParams({ ...q, run: new Date(pasada * 1000).toISOString().slice(0, 16) })}`); }
   catch (e) { detFallo = `pasada suelta: ${e.message}`; console.log(`ECMWF HRES, pasada suelta: ${e.message}`); }
@@ -388,9 +391,55 @@ async function determinista(S, previa, pasada, ultima) {
   const t = h.temperature_2m.map((x, i) => tEscenario(x, h.time[i], pr[i]));
   const tw = t.map((x, i) => humedo(S, x, h.temperature_2m[i], td[i], pp[i], pr[i])), sn = tw.map((x, i) => aguaNieve(pr[i] ?? 0, x) * CM);
   const suelo = S.nieveEnSuelo(h.time, t, sn, h.precipitation, { tw, inicio: previa });
-  const fina = await lluvia9km(pasada, h.time.filter((_, i) => h.precipitation[i] !== null));
-  detKm = fina ? 9 : 25;
+  // Con los escenarios a 9 km, la línea entera va ya a 9
+  const fina = ensKm === 9 ? null : await lluvia9km(pasada, h.time.filter((_, i) => h.precipitation[i] !== null));
+  detKm = fina || ensKm === 9 ? 9 : 25;
   return new Map(h.time.map((x, i) => [x, { pr: (fina ? fina.get(x) : h.precipitation[i]) ?? null, suelo: suelo[i] }]));
+}
+
+/* Los mismos 51 escenarios del europeo, a 9 km y hora a hora (24/12/2026; «ecmwf_ifs_europe_ensemble» de Open-Meteo, solo Europa).
+ * De ahí salen la temperatura, el rocío, la precipitación y las rachas en Hacinas. A 9 km no hay niveles de altura ni la presión
+ * en el suelo: la isoterma, la inversión y las cotas siguen con el de 25 km, escenario a escenario. Por eso los dos tienen
+ * que ser de la MISMA pasada y con los escenarios en el mismo orden: se comprueba con la presión (lo que se aparta cada
+ * escenario de la media, a partir de 24 h; de la misma pasada es casi igual, de otra no). Si no cuadran, falla o no llega, todo
+ * se queda a 25 km, como antes. Cambia d (los datos de 25 km) y devuelve con qué malla va: 9 o 25. */
+const ENS9 = 'ecmwf_ifs_europe_ensemble', ENS9_VARS = ['temperature_2m', 'dew_point_2m', 'precipitation', 'wind_gusts_10m', 'wind_direction_10m'];
+const PARECIDO = 0.8;   // correlación mínima de la presión para dar por buena la misma pasada (1: iguales)
+let ensKm = 25;         // con qué malla van los escenarios (va al JSON publicado)
+const sufijos = h => ['', ...Array.from({ length: 50 }, (_, i) => `_member${String(i + 1).padStart(2, '0')}`)].filter(m => h[`precipitation${m}`]);
+function mismaPasada(h, h9, ms) {
+  const pos9 = new Map(h9.time.map((t, i) => [t, i])), hay = x => x !== null && x !== undefined;
+  let sab = 0, saa = 0, sbb = 0;
+  h.time.forEach((t, i) => {
+    const j = pos9.get(t);
+    if (j === undefined || i < 24 || i % 6) return;
+    const a = ms.map(m => h[`surface_pressure${m}`]?.[i]), b = ms.map(m => h9[`pressure_msl${m}`]?.[j]);
+    if (!a.every(hay) || !b.every(hay)) return;
+    const ma = a.reduce((x, y) => x + y, 0) / a.length, mb = b.reduce((x, y) => x + y, 0) / b.length;
+    a.forEach((x, k) => { sab += (x - ma) * (b[k] - mb); saa += (x - ma) ** 2; sbb += (b[k] - mb) ** 2; });
+  });
+  return saa && sbb ? sab / Math.sqrt(saa * sbb) : 0;
+}
+async function a9km(d) {
+  const x = await pedir('ECMWF ENS 9 km', `https://ensemble-api.open-meteo.com/v1/ensemble?${new URLSearchParams({ latitude: LAT, longitude: LON,
+    models: ENS9, hourly: [...ENS9_VARS, 'pressure_msl'].join(','), forecast_days: 5, timeformat: 'unixtime', timezone: TZ })}`, 'PREV_ENS9');
+  const h = d.hourly, h9 = x?.hourly;
+  if (!h9?.time) return 25;
+  const ms = sufijos(h), faltan = ms.filter(m => !ENS9_VARS.every(k => h9[k + m]?.some(v => v !== null)));
+  if (faltan.length) { console.log(`ECMWF ENS 9 km: faltan ${faltan.length} escenarios, se queda a 25`); return 25; }
+  const c = mismaPasada(h, h9, ms);
+  if (c < PARECIDO) { console.log(`ECMWF ENS 9 km: no es la misma pasada que el de 25 (parecido ${c.toFixed(2)}), se queda a 25`); return 25; }
+  const pos9 = new Map(h9.time.map((t, i) => [t, i]));
+  let n = 0;
+  // Cada hora de cada escenario, entera de una malla o de la otra. Antes de la hora de la pasada el de 9 km no trae nada: ahí, el de 25
+  for (const m of ms) h.time.forEach((t, i) => {
+    const j = pos9.get(t);
+    if (j === undefined || ENS9_VARS.some(k => h9[k + m][j] === null || h9[k + m][j] === undefined)) return;
+    for (const k of ENS9_VARS) h[k + m][i] = h9[k + m][j];
+    n++;
+  });
+  console.log(`ECMWF ENS: a 9 km ${Math.round(n / ms.length)} de ${h.time.length} h (parecido con el de 25: ${c.toFixed(2)})`);
+  return n ? 9 : 25;
 }
 
 /* Ensemble del ECMWF (51 escenarios), para lluvia, nieve y rachas. Devuelve resumir(horas): con esas horas (s),
@@ -404,7 +453,10 @@ async function ensemble(S, pasadaNueva, ultima) {
     // acabaría a las 23 h del cuarto, y a ese le faltaría su última hora
     models: 'ecmwf_ifs025', hourly: vars.join(','), forecast_days: 5, timeformat: 'unixtime', timezone: TZ })}`, 'PREV_ENS');
   let pasada = pasadaNueva;
-  if (d) ensCrudo = { pasada, d };
+  if (d) {
+    d.km = await a9km(d).catch(e => { console.log(`ECMWF ENS 9 km: ${e.message}`); return 25; });
+    ensCrudo = { pasada, d };   // el guardado lleva ya los de 9 km
+  }
   else {
     const g = await bajar(ENS_GUARDADO, true).then(x => JSON.parse(zlib.gunzipSync(x).toString('utf8'))).catch(e => { console.log(`ECMWF ENS guardado: ${e.message}`); return null; });
     if (g?.d?.hourly && g.pasada && Date.now() - g.pasada * 1000 < ENS_GUARDADO_MAX) {
@@ -413,8 +465,9 @@ async function ensemble(S, pasadaNueva, ultima) {
     }
   }
   if (!d) return null;
+  ensKm = d.km ?? 25;
   const h = d.hourly, elev = d.elevation;
-  const suf = ['', ...Array.from({ length: 50 }, (_, i) => `_member${String(i + 1).padStart(2, '0')}`)].filter(m => h[`precipitation${m}`]);
+  const suf = sufijos(h);
   const v = (k, m, i) => (h[k + m] ? h[k + m][i] : null);
   const previa = await nieveDeAntes(S, h.time[0]);   // la que ya hay en el suelo al empezar
   const hres = await determinista(S, previa, pasada, ultima);   // la de la misma pasada que los escenarios
@@ -1034,6 +1087,7 @@ async function main() {
     europeo: europeo ?? antes?.europeo ?? null,   // la pasada del europeo, en segundos: con ella se sabe si toca rehacerla
     ensemble_pasada: ensCrudo?.pasada ?? ensPasada ?? antes?.ensemble_pasada ?? null,   // y la del ensemble (los escenarios y su determinista)
     ...(ensCrudo && ensCrudo.pasada !== ensPasada ? { ensemble_anterior: true } : {}),   // no llegó el nuevo: con los escenarios del anterior
+    ensemble_km: ensKm,   // malla de los escenarios: 9, o 25 si el de 9 no ha llegado
     ...(detFallo ? { det_fallo: detFallo } : { det_lluvia_km: detKm }),
     rayos_hasta: ry.hasta ? new Date(ry.hasta * 1000).toISOString() : null,
     fuentes: 'AROME, AROME HD y ARPEGE de Météo-France, ICON del DWD y ECMWF (IFS y ensemble) por Open-Meteo (CC BY 4.0); rayos previstos del HARMONIE-AROME, © AEMET',
